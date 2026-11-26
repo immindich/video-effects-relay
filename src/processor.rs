@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use half::f16;
 use pipewire::spa::param::video::VideoFormat;
 
-use video_menu_protocol::ModelChoice;
+use video_menu::ModelChoice;
 
 #[cfg(test)]
 use crate::model::Matting;
@@ -582,7 +582,7 @@ mod tests {
     /// A realistic 1080p webcam MJPG frame: `testimage.jpg` re-encoded at
     /// quality 85 with 4:2:2 chroma, or a synthetic pattern without it.
     fn bench_jpeg(w: usize, h: usize) -> Vec<u8> {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../testimage.jpg");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testimage.jpg");
         let px = match std::fs::read(path) {
             Ok(jpg) => {
                 let img = turbojpeg::decompress(&jpg, turbojpeg::PixelFormat::RGBX).unwrap();
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     #[ignore]
     fn early_input_matte_matches_full_decode() {
-        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../testimage.jpg")).expect("testimage.jpg");
+        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testimage.jpg")).expect("testimage.jpg");
         let img = turbojpeg::decompress(&jpg, turbojpeg::PixelFormat::RGBX).unwrap();
         let (w, h) = (img.width, img.height);
         let choice = model::choice_from_env().unwrap();
@@ -811,7 +811,7 @@ mod tests {
     #[test]
     #[ignore]
     fn real_model_on_testimage() {
-        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../testimage.jpg"))
+        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testimage.jpg"))
             .expect("testimage.jpg");
         let header = turbojpeg::read_header(&jpg).unwrap();
         let (w, h) = (header.width, header.height);

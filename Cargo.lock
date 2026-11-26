@@ -3851,31 +3851,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "bytemuck",
+ "eframe",
  "half",
  "openvino",
  "pipewire",
  "pollster",
- "turbojpeg",
- "video-menu-protocol",
- "wgpu",
- "zbus 6.5.0",
-]
-
-[[package]]
-name = "video-menu-gui"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "pipewire",
- "video-menu-protocol",
- "zbus 6.5.0",
-]
-
-[[package]]
-name = "video-menu-protocol"
-version = "0.1.0"
-dependencies = [
  "serde",
+ "turbojpeg",
+ "wgpu",
  "zbus 6.5.0",
 ]
 

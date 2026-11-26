@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use video_menu_protocol::{EffectChoice, ModelChoice, RelayProxy, Stats};
+use video_menu::{EffectChoice, ModelChoice, RelayProxy, Stats};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 

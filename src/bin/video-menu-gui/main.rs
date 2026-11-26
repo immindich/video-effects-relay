@@ -8,7 +8,7 @@ mod preview;
 mod relay;
 
 use eframe::egui;
-use video_menu_protocol::{BLUR_RADIUS_RANGE, EffectChoice, ModelChoice};
+use video_menu::{BLUR_RADIUS_RANGE, EffectChoice, ModelChoice};
 
 use preview::Preview;
 use relay::{Command, RelayClient, RelayState};

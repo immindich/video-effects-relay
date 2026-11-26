@@ -29,7 +29,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use half::{f16, slice::HalfFloatSliceExt};
-use video_menu_protocol::ModelChoice;
+use video_menu::ModelChoice;
 use openvino::{
     Core, DeviceType, ElementType, InferRequest, PartialShape, RwPropertyKey, Shape, Tensor,
 };

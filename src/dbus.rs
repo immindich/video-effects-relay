@@ -1,4 +1,4 @@
-//! The daemon's D-Bus interface (see [`video_menu_protocol`] for the names).
+//! The daemon's D-Bus interface (see [`video_menu`] for the names).
 //!
 //! zbus runs on a thread of its own ([`start`]), while the relay lives on
 //! PipeWire's main loop and is single-threaded. They meet in two places:
@@ -14,7 +14,7 @@
 use std::sync::{Arc, Mutex};
 
 use pipewire as pw;
-use video_menu_protocol::{BUS_NAME, EffectChoice, ModelChoice, OBJECT_PATH, Stats};
+use video_menu::{BUS_NAME, EffectChoice, ModelChoice, OBJECT_PATH, Stats};
 use zbus::{
     connection,
     fdo::{self, RequestNameFlags, RequestNameReply},

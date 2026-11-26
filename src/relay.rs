@@ -38,7 +38,7 @@ use spa::{
     utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, SpaTypes, result::SpaResult},
 };
 
-use video_menu_protocol::{
+use video_menu::{
     BLUR_RADIUS_RANGE, DEFAULT_BACKGROUND_COLOR, DEFAULT_BLUR_RADIUS, EffectChoice, ModelChoice, Stats,
 };
 
