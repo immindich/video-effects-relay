@@ -133,34 +133,67 @@ pub struct GpuProcessor {
     profiler: Option<GpuProfiler>,
 }
 
+/// A Vulkan device and its queue.
+#[derive(Clone)]
+struct OpenDevice {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    adapter_name: String,
+}
+
+/// Open a hardware Vulkan device. Fails if there is none (a software
+/// rasterizer such as llvmpipe doesn't count).
+fn create_device() -> Result<OpenDevice, Box<dyn Error>> {
+    // From the environment, so wgpu's debugging switches work
+    // (WGPU_DEBUG, WGPU_VALIDATION; both default on in debug builds).
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))?;
+    let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu {
+        return Err(format!("only a software GPU is available ({})", info.name).into());
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("video-effects-relay"),
+        // Planar f32 frames are large (24 MB at 1080p); allow what the
+        // hardware allows rather than wgpu's conservative defaults.
+        required_limits: adapter.limits(),
+        // Only for profiling, which needs timestamps.
+        required_features: if std::env::var_os("VIDEO_EFFECTS_RELAY_GPU_PROFILE").is_some() {
+            adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+        } else {
+            wgpu::Features::empty()
+        },
+        ..Default::default()
+    }))?;
+    Ok(OpenDevice { device, queue, adapter_name: info.name })
+}
+
+#[cfg(not(test))]
+fn open_device() -> Result<OpenDevice, Box<dyn Error>> {
+    create_device()
+}
+
+/// Tests share one device, opened on first use and never dropped. With a
+/// device per test, tests running in parallel create and destroy Vulkan
+/// devices while others name objects with debug utils (wgpu does in debug
+/// builds), and the Vulkan loader (1.4.341) crashes in
+/// `loader_get_icd_and_device`, which walks its device lists unlocked.
+#[cfg(test)]
+fn open_device() -> Result<OpenDevice, Box<dyn Error>> {
+    static SHARED: std::sync::OnceLock<Result<OpenDevice, String>> = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| create_device().map_err(|e| e.to_string())).clone().map_err(Into::into)
+}
+
 impl GpuProcessor {
-    /// Set up a hardware Vulkan device. Fails if there is
+    /// Set up the pipeline on a hardware Vulkan device. Fails if there is
     /// none (a software rasterizer such as llvmpipe doesn't count).
     pub fn new() -> Result<Self, Box<dyn Error>> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))?;
-        let info = adapter.get_info();
-        if info.device_type == wgpu::DeviceType::Cpu {
-            return Err(format!("only a software GPU is available ({})", info.name).into());
-        }
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("video-effects-relay"),
-            // Planar f32 frames are large (24 MB at 1080p); allow what the
-            // hardware allows rather than wgpu's conservative defaults.
-            required_limits: adapter.limits(),
-            // Only for profiling, which needs timestamps.
-            required_features: if std::env::var_os("VIDEO_EFFECTS_RELAY_GPU_PROFILE").is_some() {
-                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
-            } else {
-                wgpu::Features::empty()
-            },
-            ..Default::default()
-        }))?;
+        let OpenDevice { device, queue, adapter_name } = open_device()?;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pipeline.wgsl"),
@@ -247,7 +280,7 @@ impl GpuProcessor {
             staging: Vec::new(),
             small_host: Vec::new(),
             model_size,
-            adapter_name: info.name,
+            adapter_name,
         })
     }
 
