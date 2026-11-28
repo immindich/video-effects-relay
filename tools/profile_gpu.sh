@@ -24,7 +24,7 @@ frames=${FRAMES:-600}
 root=$(cd "$(dirname "$0")/.." && pwd)
 tools=$root/tools
 
-if busctl --user status io.github.immindich.VideoMenu >/dev/null 2>&1; then
+if busctl --user status computer.isaiah.VideoMenu >/dev/null 2>&1; then
     echo "a video-menu daemon is already running; stop it first" >&2
     exit 1
 fi
