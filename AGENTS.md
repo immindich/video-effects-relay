@@ -18,6 +18,9 @@ package, two binaries, Linux only.
     `pipeline.rs`: the CPU reference implementation of the same stages
   - `model.rs`: matting models on OpenVINO (RVM, MediaPipe selfie)
   - `dbus.rs`: the daemon's D-Bus interface; `profile.rs`: the GPU profiler
+  - `config.rs`: the config file (settings fixed while the daemon runs)
+  - `v4l2.rs`: writing frames to a v4l2loopback device, for applications
+    that open `/dev/video*` directly; hand-written V4L2 ioctls
 - `src/bin/video-effects-relay-gui/`: settings and preview window (gpui).
 - `examples/grab_frame.rs`: streams frames from the virtual camera, used by
   the profiling script.

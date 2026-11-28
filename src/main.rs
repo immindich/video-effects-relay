@@ -45,8 +45,40 @@
 //!   model off the path from camera to output. The matte then lags the
 //!   image by a frame.
 //!
-//! Settings fixed for as long as the daemon runs, such as writing frames to
-//! a v4l2loopback device as well, are in its config file: see [`config`].
+//! Settings fixed for as long as the daemon runs are in its config file: see
+//! [`config`].
+//!
+//! # V4L2 applications
+//!
+//! Applications that open `/dev/video*` themselves rather than using
+//! PipeWire can get the processed frames from a v4l2loopback device, which
+//! the daemon writes to (as you, no root needed) when the config file says
+//! `[v4l2-loopback] enabled = true`. The device has to exist; on NixOS:
+//!
+//! ```nix
+//! boot.extraModulePackages = [ config.boot.kernelPackages.v4l2loopback ];
+//! boot.kernelModules = [ "v4l2loopback" ];
+//! boot.extraModprobeConfig = ''
+//!   options v4l2loopback devices=1 video_nr=32 card_label="Video Effects Relay" exclusive_caps=1
+//! '';
+//! ```
+//!
+//! `exclusive_caps=1` is what Chromium needs before it lists the device. The
+//! daemon uses the first v4l2loopback device it finds. While the loopback is
+//! enabled, both it and the PipeWire camera offer only its format.
+//!
+//! WirePlumber may also publish the device as a PipeWire camera, which then
+//! appears twice to PipeWire applications (the daemon itself never relays
+//! it). To hide it:
+//!
+//! ```nix
+//! services.pipewire.wireplumber.extraConfig."90-hide-v4l2loopback" = {
+//!   "monitor.v4l2.rules" = [{
+//!     matches = [{ "api.v4l2.cap.driver" = "v4l2 loopback"; }];
+//!     actions.update-props."device.disabled" = true;
+//!   }];
+//! };
+//! ```
 
 mod config;
 mod dbus;
