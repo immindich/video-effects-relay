@@ -17,3 +17,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 turbojpeg = { version = "1.5.1", default-features = false, features = ["pkg-config"] }
 wgpu = "30.0.2"
 zbus = "6.5.0"
+
+[profile.dev]
+# Optimise a little: the per-pixel loops (the GUI preview's YUY2
+# conversion, the CPU pipeline) are far too slow without inlining.
+opt-level = 1
