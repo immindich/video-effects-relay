@@ -13,6 +13,7 @@ image = { version = "0.25", default-features = false }
 openvino = "0.11.1"
 pipewire = { version = "0.10.1", features = ["v0_3_34"] }
 pollster = "1.0.3"
+libc = "0.2"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.1"
 turbojpeg = { version = "1.5.1", default-features = false, features = ["pkg-config"] }

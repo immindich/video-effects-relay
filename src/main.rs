@@ -58,6 +58,8 @@ mod processor;
 mod profile;
 mod relay;
 mod scheduler;
+#[allow(dead_code)] // used by the relay from the next commit
+mod v4l2;
 mod worker;
 
 use std::{error::Error, rc::Rc};

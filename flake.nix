@@ -87,7 +87,7 @@
           OPENVINO_INSTALL_DIR = "${pkgs.openvino}";
 
           src = ./.;
-          cargoHash = "sha256-HZff94JCQBKUSZYllfQCQyieUFla8/G7OP+yCxCqTAs=";
+          cargoHash = "sha256-RRgkrWZlGEXKt877wfNFUJi73JyvQ07RVPErtbMFSUc=";
           cargoDepsName = finalAttrs.pname;
         });
     in {

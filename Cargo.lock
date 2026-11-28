@@ -6424,6 +6424,7 @@ dependencies = [
  "gpui_ce_platform",
  "half",
  "image",
+ "libc",
  "openvino",
  "pipewire",
  "pollster 1.0.3",
