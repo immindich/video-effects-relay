@@ -75,12 +75,19 @@
             vulkan-loader
             level-zero
             libjpeg_turbo
+            # The GUI (gpui)
+            fontconfig
+            freetype
+            libxkbcommon
+            wayland
+            libx11
+            libxcb
           ];
 
           OPENVINO_INSTALL_DIR = "${pkgs.openvino}";
 
           src = ./.;
-          cargoHash = "sha256-jRP48BBn80K1caoZ2jRWdkCubkCZZVIOobS5iUANA34=";
+          cargoHash = "sha256-z7h0R56tMNjCefmziGDwxS7wtVpKUvb5wiGo+XsYssc=";
           cargoDepsName = finalAttrs.pname;
         });
     in {
@@ -107,8 +114,8 @@
         OPENVINO_INSTALL_DIR = "${pkgs.openvino}";
         VIDEO_MENU_MODEL = "${rvm-model}/rvm_mobilenetv3_fp16_core.onnx";
         VIDEO_MENU_SELFIE_MODEL = "${selfie-model}/selfie_segmenter_landscape.xml";
-        # The GUI's windowing (winit) loads the Wayland and xkbcommon libraries
-        # at runtime, like wgpu does Vulkan.
+        # The GUI (gpui) loads the Wayland and xkbcommon libraries at runtime,
+        # like wgpu does Vulkan.
         LD_LIBRARY_PATH = "/run/opengl-driver/lib:${pkgs.wayland}/lib:${pkgs.libxkbcommon}/lib:${pkgs.vulkan-loader}/lib:${pkgs.openvino}/runtime/lib/intel64:${pkgs.level-zero}/lib:${npu-driver-compiler}/lib";
       };
     };

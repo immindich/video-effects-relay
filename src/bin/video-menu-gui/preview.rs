@@ -1,16 +1,15 @@
 //! Live preview: reads the virtual camera like any other application would,
 //! on a PipeWire thread of its own, and hands frames to the UI.
 //!
-//! Like any consumer, a running preview keeps the real camera on, so it only
-//! runs while the user has it switched on ([`Preview::start`] /
-//! [`Preview::stop`]).
+//! Like any consumer, a running preview keeps the real camera on, for as
+//! long as the window is open.
 
 use std::{
     sync::{Arc, Mutex},
     thread::JoinHandle,
 };
 
-use eframe::egui::{Color32, ColorImage};
+use gpui::RenderImage;
 use pipewire as pw;
 use pw::{
     properties::properties,
@@ -33,10 +32,13 @@ const TARGET: &str = "video-menu.camera";
 /// Where the preview thread leaves frames for the UI.
 #[derive(Default)]
 pub struct Shared {
-    /// The newest frame not yet shown.
-    pub frame: Option<ColorImage>,
+    /// The newest frame not yet shown, ready to draw.
+    pub frame: Option<Arc<RenderImage>>,
     /// What the stream is doing, for the UI to show while there's no frame.
     pub status: String,
+    /// Whether the stream has stopped for good (failed, or was disconnected)
+    /// and needs starting again to show anything.
+    pub stopped: bool,
 }
 
 /// A running preview; stops when dropped.
@@ -53,6 +55,7 @@ impl Preview {
         let shared = Arc::new(Mutex::new(Shared {
             frame: None,
             status: "Connecting…".into(),
+            stopped: false,
         }));
         let (quit, quit_rx) = pw::channel::channel();
         let thread_shared = shared.clone();
@@ -60,7 +63,10 @@ impl Preview {
             .name("preview".into())
             .spawn(move || {
                 if let Err(e) = run(&thread_shared, quit_rx, repaint.clone()) {
-                    thread_shared.lock().unwrap().status = format!("Preview failed: {e}");
+                    let mut shared = thread_shared.lock().unwrap();
+                    shared.status = format!("Preview failed: {e}");
+                    shared.stopped = true;
+                    drop(shared);
                     repaint();
                 }
             })
@@ -127,13 +133,17 @@ fn run(
     let _listener = stream
         .add_local_listener_with_user_data(data)
         .state_changed(|_, data, _, new| {
+            let stopped = matches!(new, StreamState::Error(_) | StreamState::Unconnected);
             let status = match new {
                 StreamState::Streaming => "Waiting for frames…".to_string(),
                 StreamState::Error(e) => format!("Stream error: {e}"),
                 StreamState::Unconnected => "Not connected to the virtual camera".into(),
                 _ => "Connecting…".into(),
             };
-            data.shared.lock().unwrap().status = status;
+            let mut shared = data.shared.lock().unwrap();
+            shared.stopped = stopped;
+            shared.status = status;
+            drop(shared);
             (data.repaint)();
         })
         .param_changed(|_, data, id, param| {
@@ -161,7 +171,8 @@ fn run(
             if size == 0 || bytes.len() < stride * (h - 1) + w * 2 {
                 return; // the daemon has no frame yet
             }
-            data.shared.lock().unwrap().frame = Some(yuy2_half(bytes, stride, w, h));
+            let image = RenderImage::new(vec![image::Frame::new(yuy2_half(bytes, stride, w, h))]);
+            data.shared.lock().unwrap().frame = Some(Arc::new(image));
             (data.repaint)();
         })
         .register()?;
@@ -205,12 +216,13 @@ fn run(
     Ok(())
 }
 
-/// Convert a YUY2 frame (BT.601, limited range) to RGBA at half its width
+/// Convert a YUY2 frame (BT.601, limited range) to BGRA at half its width
 /// and height, by taking every other pixel and row: plenty for a preview,
-/// and a quarter of the work.
-pub fn yuy2_half(src: &[u8], stride: usize, width: usize, height: usize) -> ColorImage {
+/// and a quarter of the work. BGRA is what gpui draws images from, so the
+/// buffer is typed as RGBA but holds its channels in BGRA order.
+pub fn yuy2_half(src: &[u8], stride: usize, width: usize, height: usize) -> image::RgbaImage {
     let (w, h) = (width / 2, height / 2);
-    let mut pixels = Vec::with_capacity(w * h);
+    let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         let row = &src[2 * y * stride..][..width * 2];
         // Each 4-byte group is Y0 U Y1 V for two pixels; keep the first.
@@ -222,10 +234,10 @@ pub fn yuy2_half(src: &[u8], stride: usize, width: usize, height: usize) -> Colo
             let g = luma - (0.344136 * cb + 0.714136 * cr) * chroma;
             let b = luma + 1.772 * chroma * cb;
             let byte = |v: f32| v.clamp(0.0, 255.0) as u8;
-            pixels.push(Color32::from_rgb(byte(r), byte(g), byte(b)));
+            pixels.extend_from_slice(&[byte(b), byte(g), byte(r), 255]);
         }
     }
-    ColorImage::new([w, h], pixels)
+    image::RgbaImage::from_raw(w as u32, h as u32, pixels).expect("buffer matches its size")
 }
 
 fn id_prop(key: u32, id: u32) -> Property {
@@ -251,12 +263,12 @@ mod tests {
         let black = [16, 128, 16, 128];
         let src: Vec<u8> = [red, white, black, black].concat();
         let image = yuy2_half(&src, 8, 4, 2);
-        assert_eq!(image.size, [2, 1]);
-        let close = |c: Color32, rgb: [u8; 3]| {
-            let d = c.r().abs_diff(rgb[0]).max(c.g().abs_diff(rgb[1])).max(c.b().abs_diff(rgb[2]));
-            assert!(d <= 2, "{c:?} vs {rgb:?}");
+        assert_eq!(image.dimensions(), (2, 1));
+        let close = |bgra: &[u8], rgb: [u8; 3]| {
+            let d = bgra[2].abs_diff(rgb[0]).max(bgra[1].abs_diff(rgb[1])).max(bgra[0].abs_diff(rgb[2]));
+            assert!(d <= 2 && bgra[3] == 255, "{bgra:?} vs {rgb:?}");
         };
-        close(image.pixels[0], [255, 0, 0]);
-        close(image.pixels[1], [255, 255, 255]);
+        close(&image.as_raw()[0..4], [255, 0, 0]);
+        close(&image.as_raw()[4..8], [255, 255, 255]);
     }
 }
