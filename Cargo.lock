@@ -6428,6 +6428,7 @@ dependencies = [
  "pipewire",
  "pollster 1.0.3",
  "serde",
+ "toml",
  "turbojpeg",
  "wgpu 30.0.2",
  "zbus 6.5.0",

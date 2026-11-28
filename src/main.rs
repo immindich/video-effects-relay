@@ -44,7 +44,11 @@
 //!   frame's matte while the model works on the current one, taking the
 //!   model off the path from camera to output. The matte then lags the
 //!   image by a frame.
+//!
+//! Settings fixed for as long as the daemon runs, such as writing frames to
+//! a v4l2loopback device as well, are in its config file: see [`config`].
 
+mod config;
 mod dbus;
 mod formats;
 mod gpu;
@@ -66,6 +70,15 @@ use relay::{CameraRelay, OUTPUT_NODE_NAME, Settings, VideoSources, roundtrip};
 
 fn main() -> Result<(), Box<dyn Error>> {
     pw::init();
+
+    let config = config::Config::load()?;
+    let loopback = config.loopback;
+    if loopback.enabled {
+        eprintln!(
+            "config: v4l2 loopback {}x{} at {} fps (not written yet)",
+            loopback.width, loopback.height, loopback.framerate
+        );
+    }
 
     // Claim the bus name first, so a second daemon stops before it loads a
     // model or opens a camera. Requests wait in the channel until the relay
