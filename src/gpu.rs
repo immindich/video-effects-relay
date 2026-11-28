@@ -37,7 +37,12 @@ struct Params {
     _pad0: u32,
     small_w: u32,
     small_h: u32,
-    _pad1: [u32; 2],
+    /// The size frames are packed at, and the part of the frame scaled to
+    /// it (x, y, width, height) when that differs; see
+    /// [`pipeline::crop_to_fill`].
+    out_w: u32,
+    out_h: u32,
+    crop: [u32; 4],
     bg: [f32; 4],
     blur_w: u32,
     blur_h: u32,
@@ -47,12 +52,13 @@ struct Params {
     blur_weights: [f32; MAX_BLUR_TAPS + 1],
 }
 
-/// Buffers sized for one frame size and shared by the slots: the camera
-/// frame as uploaded, and the YUY2 result with its CPU readback copy.
-/// Frames use them one after another, in queue order.
+/// Buffers sized for one frame size (and output size) and shared by the
+/// slots: the camera frame as uploaded, and the YUY2 result with its CPU
+/// readback copy. Frames use them one after another, in queue order.
 struct Shared {
     width: usize,
     height: usize,
+    out: (usize, usize),
     input: wgpu::Buffer,
     output: wgpu::Buffer,
     readback: wgpu::Buffer,
@@ -79,6 +85,8 @@ struct Slot {
 struct Job {
     width: usize,
     height: usize,
+    /// The size to pack it at.
+    out: (usize, usize),
     background: Option<Background>,
     blur: Option<BlurGeometry>,
     /// Its blur has been submitted.
@@ -103,6 +111,7 @@ pub struct GpuProcessor {
     blur_v: wgpu::ComputePipeline,
     composite_blur: wgpu::ComputePipeline,
     pack_yuy2: wgpu::ComputePipeline,
+    pack_yuy2_scaled: wgpu::ComputePipeline,
     /// The frame at model resolution (f16): the model's input, made from the
     /// camera's bytes by `downsample_packed` / `downsample_yuy2`.
     small: wgpu::Buffer,
@@ -266,6 +275,7 @@ impl GpuProcessor {
             blur_v: pipeline("blur_v"),
             composite_blur: pipeline("composite_blur"),
             pack_yuy2: pipeline("pack_yuy2"),
+            pack_yuy2_scaled: pipeline("pack_yuy2_scaled"),
             small,
             small_readback,
             coef,
@@ -322,17 +332,21 @@ impl GpuProcessor {
         src_stride: usize,
         width: usize,
         height: usize,
+        out: (usize, usize),
         background: Option<Background>,
         model_input: Option<&[f16]>,
     ) -> Result<bool, String> {
         if !width.is_multiple_of(2) || !pipeline::frame_fits(input, src.len(), src_stride, width, height) {
             return Err(format!("short or odd-sized frame ({} bytes)", src.len()));
         }
+        if out.0 == 0 || out.1 == 0 || !out.0.is_multiple_of(2) {
+            return Err(format!("cannot pack a {}x{} frame", out.0, out.1));
+        }
         let blur = match background {
             Some(Background::Blur { radius }) => Some(BlurGeometry::new(width, height, radius)),
             _ => None,
         };
-        self.ensure_shared(width, height);
+        self.ensure_shared(width, height, out);
         self.ensure_slot(slot, blur.map_or(0, |g| g.len()));
         if let Some(p) = &self.profiler {
             p.begin(slot, format!("{width}x{height} {background:?}"));
@@ -351,9 +365,9 @@ impl GpuProcessor {
         };
         let shared = self.shared.as_ref().unwrap();
         self.queue.write_buffer(&shared.input, 0, tight);
-        let params = self.params(input, width, height, background, blur.as_ref());
+        let params = self.params(input, width, height, out, background, blur.as_ref());
         self.queue.write_buffer(&self.slots[slot].params, 0, bytemuck::bytes_of(&params));
-        self.slots[slot].job = Some(Job { width, height, background, blur, blurred: false });
+        self.slots[slot].job = Some(Job { width, height, out, background, blur, blurred: false });
         self.mark(slot, "uploaded");
 
         // The model's input first, straight from the camera's bytes, and its
@@ -441,8 +455,8 @@ impl GpuProcessor {
     }
 
     /// Composite the frame in `slot` with the model's coefficients (for an
-    /// effect that runs the model), pack it as YUY2 into `dst` (rows
-    /// `dst_stride` apart), and free the slot.
+    /// effect that runs the model), pack it as YUY2 at its output size into
+    /// `dst` (rows `dst_stride` apart), and free the slot.
     pub fn finish(
         &mut self,
         slot: usize,
@@ -474,10 +488,15 @@ impl GpuProcessor {
             };
             self.dispatch(&mut encoder, slot, composite, name, w, h);
         }
-        self.dispatch(&mut encoder, slot, &self.pack_yuy2, "pack_yuy2", w / 2, h);
+        let (ow, oh) = job.out;
+        if job.out == (job.width, job.height) {
+            self.dispatch(&mut encoder, slot, &self.pack_yuy2, "pack_yuy2", w / 2, h);
+        } else {
+            self.dispatch(&mut encoder, slot, &self.pack_yuy2_scaled, "pack_yuy2_scaled", ow as u32 / 2, oh as u32);
+        }
 
         let shared = self.shared.as_ref().unwrap();
-        let out_bytes = (job.width * 2 * job.height) as u64;
+        let out_bytes = (ow * 2 * oh) as u64;
         encoder.copy_buffer_to_buffer(&shared.output, 0, &shared.readback, 0, out_bytes);
         if let Some(p) = &self.profiler {
             p.resolve(slot, &mut encoder);
@@ -495,7 +514,7 @@ impl GpuProcessor {
                 .slice(..out_bytes)
                 .get_mapped_range()
                 .map_err(|e| format!("GPU readback failed: {e}"))?;
-            let out_row = job.width * 2;
+            let out_row = ow * 2;
             for (dst_row, src_row) in dst.chunks_mut(dst_stride).zip(mapped.chunks(out_row)) {
                 dst_row[..out_row].copy_from_slice(src_row);
             }
@@ -514,9 +533,11 @@ impl GpuProcessor {
         input: InputFormat,
         width: usize,
         height: usize,
+        out: (usize, usize),
         background: Option<Background>,
         blur: Option<&BlurGeometry>,
     ) -> Params {
+        let crop = pipeline::crop_to_fill(width, height, out.0, out.1);
         let (r, g, b) = match input {
             InputFormat::Packed { r, g, b, .. } => (r, g, b),
             InputFormat::Yuy2 => (0, 0, 0),
@@ -525,14 +546,16 @@ impl GpuProcessor {
             width: width as u32,
             height: height as u32,
             src_words: (input.row_bytes(width) / 4) as u32,
-            dst_words: (width / 2) as u32,
+            dst_words: (out.0 / 2) as u32,
             r_shift: 8 * r as u32,
             g_shift: 8 * g as u32,
             b_shift: 8 * b as u32,
             _pad0: 0,
             small_w: self.model_size.0 as u32,
             small_h: self.model_size.1 as u32,
-            _pad1: [0; 2],
+            out_w: out.0 as u32,
+            out_h: out.1 as u32,
+            crop: [crop.x, crop.y, crop.width, crop.height].map(|v| v as u32),
             bg: match background {
                 Some(Background::Color(c)) => [c[0], c[1], c[2], 1.0],
                 _ => [0.0; 4],
@@ -610,20 +633,22 @@ impl GpuProcessor {
 
     /// Make sure the shared buffers fit a `width`x`height` frame. A new size
     /// means new buffers, so all slots must be free.
-    fn ensure_shared(&mut self, width: usize, height: usize) {
-        if self.shared.as_ref().is_some_and(|s| (s.width, s.height) == (width, height)) {
+    fn ensure_shared(&mut self, width: usize, height: usize, out: (usize, usize)) {
+        if self.shared.as_ref().is_some_and(|s| (s.width, s.height, s.out) == (width, height, out)) {
             return;
         }
         debug_assert!(self.slots.iter().all(|s| s.job.is_none()), "resizing with frames in flight");
         let pixels = (width * height) as u64;
         use wgpu::BufferUsages as U;
+        let out_pixels = (out.0 * out.1) as u64;
         self.shared = Some(Shared {
             width,
             height,
+            out,
             // Packed RGB is the largest input: 4 bytes per pixel.
             input: self.buffer("input", pixels * 4, U::STORAGE | U::COPY_DST),
-            output: self.buffer("output", pixels * 2, U::STORAGE | U::COPY_SRC),
-            readback: self.buffer("readback", pixels * 2, U::MAP_READ | U::COPY_DST),
+            output: self.buffer("output", out_pixels * 2, U::STORAGE | U::COPY_SRC),
+            readback: self.buffer("readback", out_pixels * 2, U::MAP_READ | U::COPY_DST),
         });
         // Their bind groups refer to the old buffers.
         self.slots.clear();
@@ -735,7 +760,7 @@ mod tests {
                         })
                         .collect();
                     let bg = Some(Background::Color([0.0; 3]));
-                    assert!(gpu.ingest(0, format, &src, stride, w, h, bg, None).unwrap());
+                    assert!(gpu.ingest(0, format, &src, stride, w, h, (w, h), bg, None).unwrap());
                     let got = gpu.model_input().to_vec();
                     let mut dst = vec![0u8; w * 2 * h];
                     let (a, b) = (vec![f16::ZERO; 4 * mw * mh], vec![f16::ZERO; 4 * mw * mh]);

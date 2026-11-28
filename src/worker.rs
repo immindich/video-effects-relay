@@ -45,6 +45,10 @@ pub struct Job {
     pub stride: usize,
     pub width: usize,
     pub height: usize,
+    /// The size of the YUY2 output; the frame is scaled to fill it if that
+    /// differs (see [`crate::pipeline::crop_to_fill`]).
+    pub out_width: usize,
+    pub out_height: usize,
     /// Row stride of the YUY2 output.
     pub out_stride: usize,
     pub pts: i64,
@@ -196,6 +200,7 @@ struct InFlight {
     pts: i64,
     seq: u64,
     arrived: Instant,
+    /// Of the output.
     height: usize,
     out_stride: usize,
     stages: [Duration; 5],
@@ -216,8 +221,9 @@ struct Pipeline {
     /// The model's resolution, if the effect runs one.
     model_size: Option<(usize, usize)>,
     background: Option<Background>,
-    /// Size of the last frame; a new size resets temporal state.
-    size: (usize, usize),
+    /// Size of the last frame and of its output; a change resets temporal
+    /// state.
+    size: (usize, usize, (usize, usize)),
     next_id: FrameId,
     frames: HashMap<FrameId, InFlight>,
     /// Which frame each slot holds.
@@ -265,7 +271,7 @@ impl Pipeline {
             model_thread: Some(model_thread),
             model_size: None,
             background: None,
-            size: (0, 0),
+            size: (0, 0, (0, 0)),
             next_id: 1,
             frames: HashMap::new(),
             slots: [None; SLOTS],
@@ -428,10 +434,11 @@ impl Pipeline {
     /// Decode and ingest a camera frame, then do what the scheduler says.
     fn frame(&mut self, job: Job) {
         let (width, height) = (job.width, job.height);
-        if self.size != (width, height) {
+        let out = (job.out_width, job.out_height);
+        if self.size != (width, height, out) {
             self.barrier();
             self.reset();
-            self.size = (width, height);
+            self.size = (width, height, out);
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -453,6 +460,7 @@ impl Pipeline {
                 frame.stride,
                 width,
                 height,
+                out,
                 background,
                 frame.model_input,
             )?;
@@ -476,7 +484,7 @@ impl Pipeline {
             input.extend_from_slice(self.backend.model_input());
             self.inputs.insert(id, input);
         }
-        self.frames.insert(id, InFlight { generation, pts, seq, arrived, height, out_stride, stages, queued });
+        self.frames.insert(id, InFlight { generation, pts, seq, arrived, height: out.1, out_stride, stages, queued });
         self.slots[slot] = Some(id);
         self.backend.note(slot, "decode_us", stages[0].as_micros() as u64);
         let actions = self.sched.ingested(id, slot, wants);
@@ -668,6 +676,8 @@ mod tests {
             stride: w * 4,
             width: w,
             height: h,
+            out_width: w,
+            out_height: h,
             out_stride: w * 2,
             pts: seq as i64,
             seq,

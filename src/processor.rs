@@ -125,12 +125,13 @@ impl Backend {
         src_stride: usize,
         width: usize,
         height: usize,
+        out: (usize, usize),
         background: Option<Background>,
         model_input: Option<&[f16]>,
     ) -> Result<bool, String> {
         match self {
-            Self::Cpu(cpu) => cpu.ingest(slot, input, src, src_stride, width, height, background, model_input),
-            Self::Gpu(gpu) => gpu.ingest(slot, input, src, src_stride, width, height, background, model_input),
+            Self::Cpu(cpu) => cpu.ingest(slot, input, src, src_stride, width, height, out, background, model_input),
+            Self::Gpu(gpu) => gpu.ingest(slot, input, src, src_stride, width, height, out, background, model_input),
         }
     }
 
@@ -283,7 +284,7 @@ impl Processor {
         let background = self.background.filter(|_| self.matting.is_some());
 
         let t = Instant::now();
-        let wants_model = self.backend.ingest(0, input, src, src_stride, width, height, background, model_input)?;
+        let wants_model = self.backend.ingest(0, input, src, src_stride, width, height, (width, height), background, model_input)?;
         let ingest = t.elapsed();
         let (mut blur, mut model) = (Duration::ZERO, Duration::ZERO);
         let t = Instant::now();
@@ -637,6 +638,34 @@ mod tests {
                     stages.join(", ")
                 );
             }
+        }
+    }
+
+    /// Frames packed at another size are scaled the same way by both
+    /// backends: down and up, odd sizes, and cropping either way.
+    #[test]
+    fn scaled_output_gpu_matches_cpu() {
+        let gpu = match crate::gpu::GpuProcessor::new() {
+            Ok(gpu) => gpu,
+            Err(e) => return eprintln!("skipping: no GPU ({e})"),
+        };
+        let mut backends = [Backend::Cpu(Box::default()), Backend::Gpu(Box::new(gpu))];
+        let cases = [
+            ((640, 480), (320, 180)),
+            ((200, 120), (642, 360)),
+            ((70, 37), (64, 36)),
+            ((320, 180), (160, 240)),
+            ((200, 120), (200, 120)),
+        ];
+        for ((w, h), (ow, oh)) in cases {
+            let src = pattern(rgbx(), w, h, w * 4);
+            let mut out = [vec![0u8; ow * 2 * oh], vec![0u8; ow * 2 * oh]];
+            for (backend, dst) in backends.iter_mut().zip(&mut out) {
+                assert!(!backend.ingest(0, rgbx(), &src, w * 4, w, h, (ow, oh), None, None).unwrap());
+                backend.finish(0, None, dst, ow * 2).unwrap();
+            }
+            let worst = out[0].iter().zip(&out[1]).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 1, "{w}x{h} -> {ow}x{oh}: off by {worst}");
         }
     }
 

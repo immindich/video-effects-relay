@@ -19,8 +19,11 @@ struct Params {
     // Resolution the matting model runs at.
     small_w: u32,
     small_h: u32,
-    _pad1: u32,
-    _pad2: u32,
+    // The size frames are packed at, and the part of the frame scaled to it
+    // (x, y, width, height) when that differs (see crop_to_fill).
+    out_w: u32,
+    out_h: u32,
+    crop: vec4<u32>,
     // Background colour for composite_color.
     bg: vec4<f32>,
     // The blur's scaled-down copy (see BlurGeometry in pipeline.rs).
@@ -120,19 +123,46 @@ fn luma(rgb: vec3<f32>) -> u32 {
     return to_u8(16.0 + dot(rgb, vec3<f32>(65.481, 128.553, 24.966)));
 }
 
-// One invocation per pixel pair; chroma from the pair's average colour.
+// A YUY2 word for a pixel pair; chroma from the pair's average colour.
+fn yuy2_pair(a: vec3<f32>, b: vec3<f32>) -> u32 {
+    let m = (a + b) * 0.5;
+    let u = to_u8(128.0 + dot(m, vec3<f32>(-37.797, -74.203, 112.0)));
+    let v = to_u8(128.0 + dot(m, vec3<f32>(112.0, -93.786, -18.214)));
+    return luma(a) | (u << 8u) | (luma(b) << 16u) | (v << 24u);
+}
+
+// One invocation per pixel pair.
 @compute @workgroup_size(16, 16)
 fn pack_yuy2(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x * 2u >= p.width || id.y >= p.height) {
         return;
     }
     let i = id.y * p.width + id.x * 2u;
-    let a = load_rgb(i);
-    let b = load_rgb(i + 1u);
-    let m = (a + b) * 0.5;
-    let u = to_u8(128.0 + dot(m, vec3<f32>(-37.797, -74.203, 112.0)));
-    let v = to_u8(128.0 + dot(m, vec3<f32>(112.0, -93.786, -18.214)));
-    dst[id.y * p.dst_words + id.x] = luma(a) | (u << 8u) | (luma(b) << 16u) | (v << 24u);
+    dst[id.y * p.dst_words + id.x] = yuy2_pair(load_rgb(i), load_rgb(i + 1u));
+}
+
+// The frame's colour at output pixel (x, y): bilinear over the crop
+// rectangle, vertically then horizontally. Mirrors scale_crop() in
+// pipeline.rs.
+fn sample_scaled(x: u32, y: u32) -> vec3<f32> {
+    let tx = tap(x, p.crop.z, p.out_w);
+    let ty = tap(y, p.crop.w, p.out_h);
+    let r0 = (p.crop.y + ty.i0) * p.width + p.crop.x;
+    let r1 = (p.crop.y + ty.i1) * p.width + p.crop.x;
+    let a = load_rgb(r0 + tx.i0) * (1.0 - ty.w) + load_rgb(r1 + tx.i0) * ty.w;
+    let b = load_rgb(r0 + tx.i1) * (1.0 - ty.w) + load_rgb(r1 + tx.i1) * ty.w;
+    return a * (1.0 - tx.w) + b * tx.w;
+}
+
+// pack_yuy2 at the output size, scaling the frame to fill it. One
+// invocation per output pixel pair.
+@compute @workgroup_size(16, 16)
+fn pack_yuy2_scaled(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x * 2u >= p.out_w || id.y >= p.out_h) {
+        return;
+    }
+    let x = id.x * 2u;
+    dst[id.y * p.dst_words + id.x] = yuy2_pair(sample_scaled(x, id.y), sample_scaled(x + 1u, id.y));
 }
 
 // ---- matting (see ReplaceBackground in pipeline.rs) ----

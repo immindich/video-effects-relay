@@ -337,6 +337,53 @@ pub(crate) fn resample(src: &[f32], w: usize, h: usize, dst: &mut [f32], dw: usi
     }
 }
 
+/// A rectangle of a frame, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crop {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// The part of a `width`x`height` frame to scale to `out_w`x`out_h`, filling
+/// the output: all of it if the aspect ratios match, otherwise the largest
+/// centred rectangle with the output's aspect ratio (the overflow is cropped
+/// equally from both sides).
+pub fn crop_to_fill(width: usize, height: usize, out_w: usize, out_h: usize) -> Crop {
+    let all = Crop { x: 0, y: 0, width, height };
+    if width * out_h > out_w * height {
+        // Wider than the output: crop the sides.
+        let w = ((height * out_w + out_h / 2) / out_h).clamp(1, width);
+        Crop { x: (width - w) / 2, width: w, ..all }
+    } else if width * out_h < out_w * height {
+        // Taller: crop the top and bottom.
+        let h = ((width * out_h + out_w / 2) / out_w).clamp(1, height);
+        Crop { y: (height - h) / 2, height: h, ..all }
+    } else {
+        all
+    }
+}
+
+/// Scale the `crop` of `frame` to `out_w`x`out_h` into `dst`, bilinearly as
+/// [`resample`] does (vertically, then horizontally). Mirrors
+/// `sample_scaled` in pipeline.wgsl.
+pub fn scale_crop(frame: &PlanarFrame, crop: Crop, dst: &mut PlanarFrame, out_w: usize, out_h: usize) {
+    dst.resize(out_w, out_h);
+    let (xs, ys) = (taps(crop.width, out_w), taps(crop.height, out_h));
+    let w = frame.width;
+    for (src, out) in frame.planes().into_iter().zip(dst.planes_mut()) {
+        for (&(y0, y1, wy), out) in ys.iter().zip(out.chunks_exact_mut(out_w)) {
+            let (r0, r1) = (&src[(crop.y + y0) * w + crop.x..], &src[(crop.y + y1) * w + crop.x..]);
+            for (o, &(x0, x1, wx)) in out.iter_mut().zip(&xs) {
+                let a = r0[x0] * (1.0 - wy) + r1[x0] * wy;
+                let b = r0[x1] * (1.0 - wy) + r1[x1] * wy;
+                *o = a * (1.0 - wx) + b * wx;
+            }
+        }
+    }
+}
+
 /// How many frames the CPU backend can hold at once (as the GPU's slots).
 pub const SLOTS: usize = 3;
 
@@ -354,6 +401,8 @@ struct CpuSlot {
 struct CpuJob {
     background: Option<Background>,
     blurred: bool,
+    /// The size to pack it at.
+    out: (usize, usize),
 }
 
 /// The CPU backend, and the reference the GPU's shaders follow. Each frame
@@ -390,6 +439,8 @@ pub struct CpuProcessor {
     alpha_coef: Vec<f32>,
     alpha: Vec<f32>,
     blur: [Vec<f32>; 2],
+    /// A finished frame scaled to its output size, when that differs.
+    scaled: PlanarFrame,
 }
 
 impl Default for CpuProcessor {
@@ -411,6 +462,7 @@ impl CpuProcessor {
             alpha_coef: Vec::new(),
             alpha: Vec::new(),
             blur: Default::default(),
+            scaled: PlanarFrame::default(),
         };
         cpu.set_model_size((2, 1));
         cpu
@@ -431,9 +483,10 @@ impl CpuProcessor {
         self.prev_alpha_coef.fill(0.0);
     }
 
-    /// Unpack a camera frame into `slot`. With a `background` (an effect
-    /// that runs the model), also make the model's input (unless
-    /// `model_input` gives it), leave it in
+    /// Unpack a `width`x`height` camera frame into `slot`, to be packed at
+    /// `out` (width, height; scaled to fill with [`crop_to_fill`] if it
+    /// differs). With a `background` (an effect that runs the model), also
+    /// make the model's input (unless `model_input` gives it), leave it in
     /// [`model_input`](Self::model_input), and return true.
     #[allow(clippy::too_many_arguments)]
     pub fn ingest(
@@ -444,15 +497,19 @@ impl CpuProcessor {
         src_stride: usize,
         width: usize,
         height: usize,
+        out: (usize, usize),
         background: Option<Background>,
         model_input: Option<&[f16]>,
     ) -> Result<bool, String> {
+        if out.0 == 0 || out.1 == 0 || !out.0.is_multiple_of(2) {
+            return Err(format!("cannot pack a {}x{} frame", out.0, out.1));
+        }
         let s = &mut self.slots[slot];
         s.frame.resize(width, height);
         if !unpack(input, src, src_stride, &mut s.frame) {
             return Err(format!("short frame ({} bytes)", src.len()));
         }
-        s.job = Some(CpuJob { background, blurred: false });
+        s.job = Some(CpuJob { background, blurred: false, out });
         if background.is_none() {
             return Ok(false);
         }
@@ -510,8 +567,8 @@ impl CpuProcessor {
     }
 
     /// Composite the frame in `slot` with the model's coefficients (for an
-    /// effect that runs the model), pack it as YUY2 into `dst` (rows
-    /// `dst_stride` apart), and free the slot.
+    /// effect that runs the model), pack it as YUY2 at its output size into
+    /// `dst` (rows `dst_stride` apart), and free the slot.
     pub fn finish(
         &mut self,
         slot: usize,
@@ -527,7 +584,14 @@ impl CpuProcessor {
         }
         let s = &mut self.slots[slot];
         s.job = None;
-        pack_yuy2_bt601(&s.frame, dst, dst_stride);
+        let (w, h) = (s.frame.width, s.frame.height);
+        if job.out == (w, h) {
+            pack_yuy2_bt601(&s.frame, dst, dst_stride);
+        } else {
+            let (ow, oh) = job.out;
+            scale_crop(&s.frame, crop_to_fill(w, h, ow, oh), &mut self.scaled, ow, oh);
+            pack_yuy2_bt601(&self.scaled, dst, dst_stride);
+        }
         Ok(())
     }
 
@@ -679,7 +743,7 @@ mod tests {
         let mut cpu = CpuProcessor::new();
         cpu.set_model_size(matte.size());
         let bg = Some(Background::Color(GREEN));
-        assert!(cpu.ingest(0, format, &rgbx, w * 4, w, h, bg, None).unwrap());
+        assert!(cpu.ingest(0, format, &rgbx, w * 4, w, h, (w, h), bg, None).unwrap());
         matte.start(cpu.model_input()).unwrap();
         matte.finish().unwrap();
         let mut yuy2 = vec![0u8; w * 2 * h];
@@ -694,6 +758,43 @@ mod tests {
         assert!((left.0 - GREEN[0]).abs() < 0.05 && (left.1 - GREEN[1]).abs() < 0.05, "{left:?}");
         let right = w - 1;
         assert!((g[right] - GREEN[1]).abs() > 0.1, "right edge should keep its own colour");
+    }
+
+    #[test]
+    fn crop_to_fill_keeps_the_output_aspect() {
+        let all = |w, h| Crop { x: 0, y: 0, width: w, height: h };
+        assert_eq!(crop_to_fill(1920, 1080, 1280, 720), all(1920, 1080));
+        // 4:3 into 16:9: the top and bottom go.
+        assert_eq!(crop_to_fill(640, 480, 1920, 1080), Crop { x: 0, y: 60, width: 640, height: 360 });
+        // 16:9 into 4:3: the sides go.
+        assert_eq!(crop_to_fill(1920, 1080, 640, 480), Crop { x: 240, y: 0, width: 1440, height: 1080 });
+        // Rounds to whole pixels, never past the frame.
+        let c = crop_to_fill(70, 37, 64, 36);
+        assert!(c.x + c.width <= 70 && c.y + c.height <= 37, "{c:?}");
+    }
+
+    #[test]
+    fn scaling_crops_the_middle() {
+        // Red, green and blue stripes, the green one the middle half; a 4:3
+        // output of the 8:3 frame keeps only that.
+        let (w, h) = (160, 60);
+        let mut frame = PlanarFrame::default();
+        frame.resize(w, h);
+        for (c, plane) in frame.planes_mut().into_iter().enumerate() {
+            for (i, v) in plane.iter_mut().enumerate() {
+                let stripe = match i % w { x if x < 40 => 0, x if x < 120 => 1, _ => 2 };
+                *v = if stripe == c { 1.0 } else { 0.0 };
+            }
+        }
+        let crop = crop_to_fill(w, h, 80, 60);
+        assert_eq!(crop, Crop { x: 40, y: 0, width: 80, height: 60 });
+        let mut out = PlanarFrame::default();
+        scale_crop(&frame, crop, &mut out, 40, 30);
+        let [r, g, b] = out.planes();
+        // Away from the stripes' edges (where bilinear filtering blends).
+        for x in 2..38 {
+            assert_eq!((r[x], g[x], b[x]), (0.0, 1.0, 0.0), "x {x}");
+        }
     }
 
     #[test]

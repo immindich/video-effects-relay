@@ -651,6 +651,8 @@ impl CameraRelay {
                 stride,
                 width,
                 height,
+                out_width: width,
+                out_height: height,
                 out_stride: st.stride,
                 pts,
                 seq,
