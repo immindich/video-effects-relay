@@ -117,6 +117,8 @@
         # The GUI (gpui) loads the Wayland and xkbcommon libraries at runtime,
         # like wgpu does Vulkan.
         LD_LIBRARY_PATH = "/run/opengl-driver/lib:${pkgs.wayland}/lib:${pkgs.libxkbcommon}/lib:${pkgs.vulkan-loader}/lib:${pkgs.openvino}/runtime/lib/intel64:${pkgs.level-zero}/lib:${npu-driver-compiler}/lib";
+        # prevents rebuilds from happening every single time I update the flake
+        NIX_OUTPATH_USED_AS_RANDOM_SEED = "video-menu";
       };
     };
 }
