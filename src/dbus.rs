@@ -1,4 +1,4 @@
-//! The daemon's D-Bus interface (see [`video_menu`] for the names).
+//! The daemon's D-Bus interface (see [`video_effects_relay`] for the names).
 //!
 //! zbus runs on a thread of its own ([`start`]), while the relay lives on
 //! PipeWire's main loop and is single-threaded. They meet in two places:
@@ -14,7 +14,7 @@
 use std::sync::{Arc, Mutex};
 
 use pipewire as pw;
-use video_menu::{BUS_NAME, EffectChoice, ModelChoice, OBJECT_PATH, Stats};
+use video_effects_relay::{BUS_NAME, EffectChoice, ModelChoice, OBJECT_PATH, Stats};
 use zbus::{
     connection,
     fdo::{self, RequestNameFlags, RequestNameReply},
@@ -147,11 +147,11 @@ async fn serve(
     let conn = match setup.await {
         Ok((conn, RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner)) => conn,
         Ok(_) => {
-            let _ = ready.send(Err(format!("video-menu is already running ({BUS_NAME} is taken)")));
+            let _ = ready.send(Err(format!("video-effects-relay is already running ({BUS_NAME} is taken)")));
             return;
         }
         Err(zbus::Error::NameTaken) => {
-            let _ = ready.send(Err(format!("video-menu is already running ({BUS_NAME} is taken)")));
+            let _ = ready.send(Err(format!("video-effects-relay is already running ({BUS_NAME} is taken)")));
             return;
         }
         Err(e) => {
@@ -212,7 +212,7 @@ impl RelayInterface {
     }
 }
 
-#[zbus::interface(name = "computer.isaiah.VideoMenu.Relay1")]
+#[zbus::interface(name = "computer.isaiah.VideoEffectsRelay.Relay1")]
 impl RelayInterface {
     /// Relay from the named source, or from none if `name` is empty.
     async fn set_camera(&self, name: String) -> fdo::Result<()> {

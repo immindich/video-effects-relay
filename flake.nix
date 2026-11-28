@@ -59,9 +59,9 @@
         ps.onnx
       ]);
 
-      video-menu = pkgs.rustPlatform.buildRustPackage
+      video-effects-relay = pkgs.rustPlatform.buildRustPackage
         (finalAttrs: {
-          pname = "video-menu";
+          pname = "video-effects-relay";
           version = "0.1.0";
 
           nativeBuildInputs = with pkgs; [
@@ -87,13 +87,13 @@
           OPENVINO_INSTALL_DIR = "${pkgs.openvino}";
 
           src = ./.;
-          cargoHash = "sha256-z7h0R56tMNjCefmziGDwxS7wtVpKUvb5wiGo+XsYssc=";
+          cargoHash = "sha256-e84URiXQL4MXoHlmNix+tdoZsHXkNp5BUMjYjsULQVA=";
           cargoDepsName = finalAttrs.pname;
         });
     in {
       packages.x86_64-linux.rvm-model = rvm-model;
       packages.x86_64-linux.selfie-model = selfie-model;
-      packages.x86_64-linux.default = video-menu;
+      packages.x86_64-linux.default = video-effects-relay;
       
       devShells.x86_64-linux.default = pkgs.mkShell {
         packages = with pkgs; [
@@ -108,17 +108,17 @@
           shaderc
         ];
 
-        inputsFrom = [ video-menu ];
+        inputsFrom = [ video-effects-relay ];
 
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         OPENVINO_INSTALL_DIR = "${pkgs.openvino}";
-        VIDEO_MENU_MODEL = "${rvm-model}/rvm_mobilenetv3_fp16_core.onnx";
-        VIDEO_MENU_SELFIE_MODEL = "${selfie-model}/selfie_segmenter_landscape.xml";
+        VIDEO_EFFECTS_RELAY_MODEL = "${rvm-model}/rvm_mobilenetv3_fp16_core.onnx";
+        VIDEO_EFFECTS_RELAY_SELFIE_MODEL = "${selfie-model}/selfie_segmenter_landscape.xml";
         # The GUI (gpui) loads the Wayland and xkbcommon libraries at runtime,
         # like wgpu does Vulkan.
         LD_LIBRARY_PATH = "/run/opengl-driver/lib:${pkgs.wayland}/lib:${pkgs.libxkbcommon}/lib:${pkgs.vulkan-loader}/lib:${pkgs.openvino}/runtime/lib/intel64:${pkgs.level-zero}/lib:${npu-driver-compiler}/lib";
         # prevents rebuilds from happening every single time I update the flake
-        NIX_OUTPATH_USED_AS_RANDOM_SEED = "video-menu";
+        NIX_OUTPATH_USED_AS_RANDOM_SEED = "video-effects-relay";
       };
     };
 }

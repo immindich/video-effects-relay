@@ -29,7 +29,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use half::{f16, slice::HalfFloatSliceExt};
-use video_menu::ModelChoice;
+use video_effects_relay::ModelChoice;
 use openvino::{
     Core, DeviceType, ElementType, InferRequest, PartialShape, RwPropertyKey, Shape, Tensor,
 };
@@ -222,41 +222,41 @@ impl Drop for Matting {
     }
 }
 
-/// The model to start with, from `VIDEO_MENU_MATTE_MODEL` (`rvm`, the
+/// The model to start with, from `VIDEO_EFFECTS_RELAY_MATTE_MODEL` (`rvm`, the
 /// default, or `selfie`).
 pub fn choice_from_env() -> Result<ModelChoice, String> {
-    match std::env::var("VIDEO_MENU_MATTE_MODEL") {
+    match std::env::var("VIDEO_EFFECTS_RELAY_MATTE_MODEL") {
         Ok(s) if !s.is_empty() => s.parse(),
         _ => Ok(ModelChoice::default()),
     }
 }
 
 /// The selfie model's starting temporal smoothing, from
-/// `VIDEO_MENU_SELFIE_SMOOTHING` (0..1, default [`SELFIE_SMOOTHING`]).
+/// `VIDEO_EFFECTS_RELAY_SELFIE_SMOOTHING` (0..1, default [`SELFIE_SMOOTHING`]).
 pub fn smoothing_from_env() -> Result<f32, String> {
-    match std::env::var("VIDEO_MENU_SELFIE_SMOOTHING") {
+    match std::env::var("VIDEO_EFFECTS_RELAY_SELFIE_SMOOTHING") {
         Ok(s) => s
             .parse::<f32>()
             .ok()
             .filter(|v| (0.0..1.0).contains(v))
-            .ok_or_else(|| format!("VIDEO_MENU_SELFIE_SMOOTHING must be in 0..1, not {s:?}")),
+            .ok_or_else(|| format!("VIDEO_EFFECTS_RELAY_SELFIE_SMOOTHING must be in 0..1, not {s:?}")),
         Err(_) => Ok(SELFIE_SMOOTHING),
     }
 }
 
 /// Load `choice` from its usual location (see [`find_model`]), on the device
-/// named by `VIDEO_MENU_MODEL_DEVICE` (default `NPU`). `smoothing` applies to
+/// named by `VIDEO_EFFECTS_RELAY_MODEL_DEVICE` (default `NPU`). `smoothing` applies to
 /// the selfie model. Returns the model and a description for the log.
 pub fn load(choice: ModelChoice, smoothing: f32) -> Result<(Box<dyn Matte>, String), String> {
-    let device = std::env::var("VIDEO_MENU_MODEL_DEVICE").unwrap_or_else(|_| "NPU".into());
+    let device = std::env::var("VIDEO_EFFECTS_RELAY_MODEL_DEVICE").unwrap_or_else(|_| "NPU".into());
     match choice {
         ModelChoice::Rvm => {
-            let path = find_model("VIDEO_MENU_MODEL", RVM_FILE, "nix build .#rvm-model")?;
+            let path = find_model("VIDEO_EFFECTS_RELAY_MODEL", RVM_FILE, "nix build .#rvm-model")?;
             let matte = RvmMatte::load(&path, &device)?;
             Ok((Box::new(matte), format!("RVM on the {device}")))
         }
         ModelChoice::Selfie => {
-            let path = find_model("VIDEO_MENU_SELFIE_MODEL", SELFIE_FILE, "nix build .#selfie-model")?;
+            let path = find_model("VIDEO_EFFECTS_RELAY_SELFIE_MODEL", SELFIE_FILE, "nix build .#selfie-model")?;
             let matte = SelfieMatte::load(&path, &device, smoothing)?;
             Ok((
                 Box::new(matte),
@@ -686,8 +686,8 @@ fn compile(path: &str, device: &str, shapes: &[(String, Vec<i64>)]) -> Result<In
         //   frames get ~3.6 ms (~9%) faster for ~1/3 of a core.
         // - Built-in camera (~50 fps): the NPU never idles long enough to
         //   slow down, so turbo gains nothing and still costs ~45% of a core.
-        // Opt in with VIDEO_MENU_NPU_TURBO=1.
-        turbo = std::env::var("VIDEO_MENU_NPU_TURBO").as_deref() == Ok("1");
+        // Opt in with VIDEO_EFFECTS_RELAY_NPU_TURBO=1.
+        turbo = std::env::var("VIDEO_EFFECTS_RELAY_NPU_TURBO").as_deref() == Ok("1");
         core.set_property(
             &dev,
             &RwPropertyKey::Other("NPU_TURBO".into()),
@@ -745,7 +745,7 @@ fn cache_dir() -> Option<String> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
-    let dir = base.join("video-menu").join("openvino");
+    let dir = base.join("video-effects-relay").join("openvino");
     std::fs::create_dir_all(&dir).ok()?;
     dir.to_str().map(str::to_owned)
 }

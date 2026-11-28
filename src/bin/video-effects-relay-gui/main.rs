@@ -1,4 +1,4 @@
-//! Settings and preview window for the video-menu daemon, styled like the
+//! Settings and preview window for the video-effects-relay daemon, styled like the
 //! quickshell bar's menus.
 //!
 //! Changes settings over D-Bus (see [`relay`]); the daemon must be running,
@@ -22,7 +22,7 @@ use gpui::{
     SharedString, StyledImage, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
     WindowOptions, div, img, prelude::*, px, rgb, size,
 };
-use video_menu::{BLUR_RADIUS_RANGE, EffectChoice, ModelChoice};
+use video_effects_relay::{BLUR_RADIUS_RANGE, EffectChoice, ModelChoice};
 
 use preview::Preview;
 use relay::{Command, RelayClient, RelayState};
@@ -32,16 +32,16 @@ fn main() {
     gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(380.), px(780.)), cx)),
-            titlebar: Some(TitlebarOptions { title: Some("Video Menu".into()), ..Default::default() }),
-            app_id: Some("video-menu".into()),
+            titlebar: Some(TitlebarOptions { title: Some("Video Effects Relay".into()), ..Default::default() }),
+            app_id: Some("video-effects-relay".into()),
             // Hyprland tiles it: gpui always gives Wayland a maximum size,
             // so the window can't ask to float by fixing its size. A window
-            // rule (`float, class:^(video-menu)$`) floats it.
+            // rule (`float, class:^(video-effects-relay)$`) floats it.
             linux_window_background: LinuxWindowBackground::Blurred,
             window_decorations: Some(WindowDecorations::Server),
             ..Default::default()
         };
-        cx.open_window(options, |_, cx| cx.new(VideoMenu::new)).expect("opening the window");
+        cx.open_window(options, |_, cx| cx.new(VideoEffectsRelay::new)).expect("opening the window");
         cx.activate(true);
     });
 }
@@ -62,7 +62,7 @@ const SWATCHES: [[u8; 3]; 8] = [
     [92, 64, 51],
 ];
 
-struct VideoMenu {
+struct VideoEffectsRelay {
     relay: RelayClient,
     preview: Preview,
     /// Wakes the UI from the D-Bus and preview threads.
@@ -92,7 +92,7 @@ struct VideoMenu {
     color_drags: [Rc<Cell<bool>>; 3],
 }
 
-impl VideoMenu {
+impl VideoEffectsRelay {
     fn new(cx: &mut Context<Self>) -> Self {
         // A burst of wake-ups while the UI is busy needs only one render.
         let (wake, woken) = async_channel::bounded::<()>(1);
@@ -409,7 +409,7 @@ impl VideoMenu {
     }
 }
 
-impl Render for VideoMenu {
+impl Render for VideoEffectsRelay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.relay.state.lock().unwrap().clone();
         self.sync(state.connected, window);
@@ -438,7 +438,7 @@ impl Render for VideoMenu {
             .child(self.preview_view());
 
         if !state.connected {
-            return window_fill.child(panel.child(note("The video-menu daemon isn't running.")));
+            return window_fill.child(panel.child(note("The video-effects-relay daemon isn't running.")));
         }
 
         panel = panel

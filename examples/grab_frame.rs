@@ -3,7 +3,7 @@
 //!
 //! Usage: `cargo run --example grab_frame -- OUT [TARGET] [SKIP]`
 //!
-//! - `TARGET`: node name to capture from (default `video-menu.camera`).
+//! - `TARGET`: node name to capture from (default `video-effects-relay.camera`).
 //! - `SKIP`: frames to discard first so the camera's exposure settles
 //!   (default 30).
 //!
@@ -40,7 +40,7 @@ struct Grab {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let out = args.next().ok_or("usage: grab_frame OUT [TARGET] [SKIP]")?;
-    let target = args.next().unwrap_or_else(|| "video-menu.camera".into());
+    let target = args.next().unwrap_or_else(|| "video-effects-relay.camera".into());
     let skip: u32 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(30);
 
     pw::init();
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let stream = StreamRc::new(
         core,
-        "video-menu-grab",
+        "video-effects-relay-grab",
         properties! {
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Capture",

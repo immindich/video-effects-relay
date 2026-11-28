@@ -1,5 +1,5 @@
 //! Opt-in timeline of each frame's GPU work, for finding where the time
-//! between the CPU and the GPU goes. Set `VIDEO_MENU_GPU_PROFILE=FILE` and
+//! between the CPU and the GPU goes. Set `VIDEO_EFFECTS_RELAY_GPU_PROFILE=FILE` and
 //! the GPU backend writes one JSON line per finished frame to `FILE`:
 //!
 //! - `marks`: CPU events of that frame (`[name, ns]`), e.g. each submit,
@@ -60,10 +60,10 @@ pub struct GpuProfiler {
 }
 
 impl GpuProfiler {
-    /// A profiler writing to `VIDEO_MENU_GPU_PROFILE`, if it is set. `None`
+    /// A profiler writing to `VIDEO_EFFECTS_RELAY_GPU_PROFILE`, if it is set. `None`
     /// (with a message) if the device can't write timestamps.
     pub fn from_env(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
-        let path = std::env::var("VIDEO_MENU_GPU_PROFILE").ok().filter(|p| !p.is_empty())?;
+        let path = std::env::var("VIDEO_EFFECTS_RELAY_GPU_PROFILE").ok().filter(|p| !p.is_empty())?;
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             eprintln!("profile: the GPU has no timestamp queries; not profiling");
             return None;

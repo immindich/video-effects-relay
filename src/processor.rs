@@ -4,7 +4,7 @@
 //! ([`crate::pipeline`]). Both backends produce the same output, through
 //! the same stages: ingest, blur, finish, with the model between.
 //!
-//! Set `VIDEO_MENU_BACKEND=cpu` or `=gpu` to force a backend; `gpu` fails
+//! Set `VIDEO_EFFECTS_RELAY_BACKEND=cpu` or `=gpu` to force a backend; `gpu` fails
 //! instead of falling back.
 
 #[cfg(test)]
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use half::f16;
 use pipewire::spa::param::video::VideoFormat;
 
-use video_menu::ModelChoice;
+use video_effects_relay::ModelChoice;
 
 #[cfg(test)]
 use crate::model::Matting;
@@ -73,14 +73,14 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// The backend chosen by `VIDEO_MENU_BACKEND`, defaulting to the GPU with
+    /// The backend chosen by `VIDEO_EFFECTS_RELAY_BACKEND`, defaulting to the GPU with
     /// a fallback to the CPU.
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
-        let gpu = match std::env::var("VIDEO_MENU_BACKEND").as_deref() {
+        let gpu = match std::env::var("VIDEO_EFFECTS_RELAY_BACKEND").as_deref() {
             Ok("cpu") => None,
             Ok("gpu") => Some(GpuProcessor::new()?),
             Ok(other) if !other.is_empty() => {
-                return Err(format!("VIDEO_MENU_BACKEND must be cpu or gpu, not {other:?}").into());
+                return Err(format!("VIDEO_EFFECTS_RELAY_BACKEND must be cpu or gpu, not {other:?}").into());
             }
             _ => GpuProcessor::new()
                 .map_err(|e| eprintln!("processor: no GPU ({e}); using the CPU"))
@@ -764,7 +764,7 @@ mod tests {
     /// real model's result: `testimage.jpg` as MJPG (early input) against
     /// the same frame decoded and passed as raw RGBx (the model input made
     /// from the full frame), green background, on the GPU. Set
-    /// `VIDEO_MENU_TEST_OUT` to save both.
+    /// `VIDEO_EFFECTS_RELAY_TEST_OUT` to save both.
     ///
     ///     cargo test --release -- --ignored --nocapture early_input_matte
     #[test]
@@ -786,7 +786,7 @@ mod tests {
         };
         let early = run(FrameFormat::Mjpg, &jpg, 0);
         let full = run(FrameFormat::Raw(rgbx()), &img.pixels, w * 4);
-        if let Ok(dir) = std::env::var("VIDEO_MENU_TEST_OUT") {
+        if let Ok(dir) = std::env::var("VIDEO_EFFECTS_RELAY_TEST_OUT") {
             std::fs::write(format!("{dir}/early_{w}x{h}.yuv"), &early).unwrap();
             std::fs::write(format!("{dir}/full_{w}x{h}.yuv"), &full).unwrap();
         }
@@ -803,9 +803,9 @@ mod tests {
     }
 
     /// Run the real model (chosen as in the daemon, with
-    /// `VIDEO_MENU_MATTE_MODEL`) on `testimage.jpg` on both backends. Needs
-    /// the model files and the NPU (or `VIDEO_MENU_MODEL_DEVICE`). Set
-    /// `VIDEO_MENU_TEST_OUT` to a directory to save the YUY2 results.
+    /// `VIDEO_EFFECTS_RELAY_MATTE_MODEL`) on `testimage.jpg` on both backends. Needs
+    /// the model files and the NPU (or `VIDEO_EFFECTS_RELAY_MODEL_DEVICE`). Set
+    /// `VIDEO_EFFECTS_RELAY_TEST_OUT` to a directory to save the YUY2 results.
     ///
     ///     cargo test --release -- --ignored --nocapture real_model
     #[test]
@@ -838,7 +838,7 @@ mod tests {
                 .map(|(n, t)| format!("{n} {:.2}", t.as_secs_f64() * 1e3))
                 .collect();
             eprintln!("{label} {name}: last frame {}", stages.join(", "));
-            if let Ok(dir) = std::env::var("VIDEO_MENU_TEST_OUT") {
+            if let Ok(dir) = std::env::var("VIDEO_EFFECTS_RELAY_TEST_OUT") {
                 std::fs::write(format!("{dir}/{label}_{name}_{w}x{h}.yuv"), &dst).unwrap();
             }
             outputs.push(dst);

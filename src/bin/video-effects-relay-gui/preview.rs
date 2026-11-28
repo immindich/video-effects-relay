@@ -27,7 +27,7 @@ use pw::{
 };
 
 /// Node name of the daemon's virtual camera.
-const TARGET: &str = "video-menu.camera";
+const TARGET: &str = "video-effects-relay.camera";
 
 /// Where the preview thread leaves frames for the UI.
 #[derive(Default)]
@@ -111,7 +111,7 @@ fn run(
 
     let stream = StreamRc::new(
         core,
-        "video-menu-preview",
+        "video-effects-relay-preview",
         properties! {
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Capture",

@@ -2,7 +2,7 @@
 # Profile the daemon's GPU pipeline on the live camera, once per effect.
 #
 # For each effect, runs a release build of the daemon with
-# VIDEO_MENU_GPU_PROFILE set, streams FRAMES frames from the virtual camera
+# VIDEO_EFFECTS_RELAY_GPU_PROFILE set, streams FRAMES frames from the virtual camera
 # (with the grab_frame example), records what else uses the GPU meanwhile
 # (gpu_clients.py), and prints the report (gpu_profile_report.py). Files go
 # to OUTDIR: EFFECT.jsonl (the timeline), EFFECT.log (the daemon's output),
@@ -11,8 +11,8 @@
 # usage: tools/profile_gpu.sh OUTDIR [EFFECT...]    (default: color blur)
 #   FRAMES=600  frames to stream per effect (about 20 s at 30 fps)
 #
-# Needs the models (VIDEO_MENU_MODEL, VIDEO_MENU_SELFIE_MODEL: the devshell
-# sets them) and no other video-menu daemon running. Nobody needs to be in
+# Needs the models (VIDEO_EFFECTS_RELAY_MODEL, VIDEO_EFFECTS_RELAY_SELFIE_MODEL: the devshell
+# sets them) and no other video-effects-relay daemon running. Nobody needs to be in
 # front of the camera.
 set -euo pipefail
 
@@ -24,19 +24,19 @@ frames=${FRAMES:-600}
 root=$(cd "$(dirname "$0")/.." && pwd)
 tools=$root/tools
 
-if busctl --user status computer.isaiah.VideoMenu >/dev/null 2>&1; then
-    echo "a video-menu daemon is already running; stop it first" >&2
+if busctl --user status computer.isaiah.VideoEffectsRelay >/dev/null 2>&1; then
+    echo "a video-effects-relay daemon is already running; stop it first" >&2
     exit 1
 fi
-: "${VIDEO_MENU_MODEL:?not set (run in the devshell)}"
+: "${VIDEO_EFFECTS_RELAY_MODEL:?not set (run in the devshell)}"
 mkdir -p "$out"
-(cd "$root" && cargo build --release -q -p video-menu --bin video-menu --example grab_frame)
+(cd "$root" && cargo build --release -q -p video-effects-relay --bin video-effects-relay --example grab_frame)
 target=$(cd "$root" && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 
 for effect in "${effects[@]}"; do
     echo "== $effect: streaming $frames frames"
-    VIDEO_MENU_EFFECT=$effect VIDEO_MENU_GPU_PROFILE=$out/$effect.jsonl \
-        "$target/release/video-menu" >"$out/$effect.log" 2>&1 &
+    VIDEO_EFFECTS_RELAY_EFFECT=$effect VIDEO_EFFECTS_RELAY_GPU_PROFILE=$out/$effect.jsonl \
+        "$target/release/video-effects-relay" >"$out/$effect.log" 2>&1 &
     daemon=$!
     for _ in $(seq 50); do
         grep -q "ready" "$out/$effect.log" && break
@@ -45,7 +45,7 @@ for effect in "${effects[@]}"; do
     done
     python3 "$tools/gpu_clients.py" >"$out/$effect.clients.txt" &
     clients=$!
-    "$target/release/examples/grab_frame" "$out/$effect.yuv" video-menu.camera "$frames" >/dev/null 2>&1 || true
+    "$target/release/examples/grab_frame" "$out/$effect.yuv" video-effects-relay.camera "$frames" >/dev/null 2>&1 || true
     kill -INT $clients
     wait $clients || true
     kill $daemon

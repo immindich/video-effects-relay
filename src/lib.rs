@@ -1,4 +1,4 @@
-//! What the video-menu daemon and its clients share: the D-Bus names, the
+//! What the video-effects-relay daemon and its clients share: the D-Bus names, the
 //! setting types, and a client proxy for the daemon's interface.
 //!
 //! The daemon owns [`BUS_NAME`] on the session bus (only one daemon can run
@@ -6,9 +6,9 @@
 //! shell:
 //!
 //! ```text
-//! busctl --user introspect computer.isaiah.VideoMenu /computer/isaiah/VideoMenu/Relay
-//! busctl --user set-property computer.isaiah.VideoMenu /computer/isaiah/VideoMenu/Relay \
-//!     computer.isaiah.VideoMenu.Relay1 Model s selfie
+//! busctl --user introspect computer.isaiah.VideoEffectsRelay /computer/isaiah/VideoEffectsRelay/Relay
+//! busctl --user set-property computer.isaiah.VideoEffectsRelay /computer/isaiah/VideoEffectsRelay/Relay \
+//!     computer.isaiah.VideoEffectsRelay.Relay1 Model s selfie
 //! ```
 
 use std::{fmt, str::FromStr};
@@ -16,11 +16,11 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 /// Well-known name the daemon owns on the session bus.
-pub const BUS_NAME: &str = "computer.isaiah.VideoMenu";
+pub const BUS_NAME: &str = "computer.isaiah.VideoEffectsRelay";
 /// Object path of the relay.
-pub const OBJECT_PATH: &str = "/computer/isaiah/VideoMenu/Relay";
+pub const OBJECT_PATH: &str = "/computer/isaiah/VideoEffectsRelay/Relay";
 /// The relay's interface. The version suffix changes on incompatible changes.
-pub const INTERFACE: &str = "computer.isaiah.VideoMenu.Relay1";
+pub const INTERFACE: &str = "computer.isaiah.VideoEffectsRelay.Relay1";
 
 /// How the relay has been performing, averaged over about a second.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, zbus::Type)]
@@ -46,9 +46,9 @@ pub struct Stats {
 /// being relayed, or empty for none; `Sources` lists (node name, has the
 /// Camera role) for every video source the daemon could use.
 #[zbus::proxy(
-    interface = "computer.isaiah.VideoMenu.Relay1",
-    default_service = "computer.isaiah.VideoMenu",
-    default_path = "/computer/isaiah/VideoMenu/Relay"
+    interface = "computer.isaiah.VideoEffectsRelay.Relay1",
+    default_service = "computer.isaiah.VideoEffectsRelay",
+    default_path = "/computer/isaiah/VideoEffectsRelay/Relay"
 )]
 pub trait Relay {
     /// Relay from the named source, or from none if `name` is empty.

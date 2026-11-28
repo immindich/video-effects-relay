@@ -38,7 +38,7 @@ use spa::{
     utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, SpaTypes, result::SpaResult},
 };
 
-use video_menu::{
+use video_effects_relay::{
     BLUR_RADIUS_RANGE, DEFAULT_BACKGROUND_COLOR, DEFAULT_BLUR_RADIUS, EffectChoice, ModelChoice, Stats,
 };
 
@@ -50,9 +50,9 @@ use crate::{
     worker::{Job, Output, Worker},
 };
 
-pub const OUTPUT_NODE_NAME: &str = "video-menu.camera";
-const OUTPUT_DESCRIPTION: &str = "Video Menu Camera";
-const INPUT_NODE_NAME: &str = "video-menu.capture";
+pub const OUTPUT_NODE_NAME: &str = "video-effects-relay.camera";
+const OUTPUT_DESCRIPTION: &str = "Video Effects Camera";
+const INPUT_NODE_NAME: &str = "video-effects-relay.capture";
 
 /// How often statistics for clients are updated.
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
@@ -189,34 +189,34 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The starting settings, from `VIDEO_MENU_EFFECT`,
-    /// `VIDEO_MENU_MATTE_MODEL`, `VIDEO_MENU_REUSE_MATTE`,
-    /// `VIDEO_MENU_SELFIE_SMOOTHING`, `VIDEO_MENU_BACKGROUND_COLOR` (as
-    /// `#rrggbb`) and `VIDEO_MENU_BLUR_RADIUS`.
+    /// The starting settings, from `VIDEO_EFFECTS_RELAY_EFFECT`,
+    /// `VIDEO_EFFECTS_RELAY_MATTE_MODEL`, `VIDEO_EFFECTS_RELAY_REUSE_MATTE`,
+    /// `VIDEO_EFFECTS_RELAY_SELFIE_SMOOTHING`, `VIDEO_EFFECTS_RELAY_BACKGROUND_COLOR` (as
+    /// `#rrggbb`) and `VIDEO_EFFECTS_RELAY_BLUR_RADIUS`.
     pub fn from_env() -> Result<Self, String> {
         let var = |name| std::env::var(name).ok().filter(|s| !s.is_empty());
-        let effect = match var("VIDEO_MENU_EFFECT") {
+        let effect = match var("VIDEO_EFFECTS_RELAY_EFFECT") {
             Some(s) => s.parse()?,
             None => EffectChoice::default(),
         };
-        let background_color = match var("VIDEO_MENU_BACKGROUND_COLOR") {
+        let background_color = match var("VIDEO_EFFECTS_RELAY_BACKGROUND_COLOR") {
             Some(s) => parse_color(&s).ok_or_else(|| {
-                format!("VIDEO_MENU_BACKGROUND_COLOR must look like #00b140, not {s:?}")
+                format!("VIDEO_EFFECTS_RELAY_BACKGROUND_COLOR must look like #00b140, not {s:?}")
             })?,
             None => DEFAULT_BACKGROUND_COLOR.into(),
         };
-        let blur_radius = match var("VIDEO_MENU_BLUR_RADIUS") {
+        let blur_radius = match var("VIDEO_EFFECTS_RELAY_BLUR_RADIUS") {
             Some(s) => s
                 .parse()
                 .ok()
                 .filter(|r| BLUR_RADIUS_RANGE.contains(r))
-                .ok_or_else(|| format!("VIDEO_MENU_BLUR_RADIUS must be a number in {BLUR_RADIUS_RANGE:?}, not {s:?}"))?,
+                .ok_or_else(|| format!("VIDEO_EFFECTS_RELAY_BLUR_RADIUS must be a number in {BLUR_RADIUS_RANGE:?}, not {s:?}"))?,
             None => DEFAULT_BLUR_RADIUS,
         };
         Ok(Self {
             effect,
             model: crate::model::choice_from_env()?,
-            reuse_matte: var("VIDEO_MENU_REUSE_MATTE").as_deref() == Some("1"),
+            reuse_matte: var("VIDEO_EFFECTS_RELAY_REUSE_MATTE").as_deref() == Some("1"),
             selfie_smoothing: crate::model::smoothing_from_env()?,
             background_color,
             blur_radius: blur_radius as f32,
@@ -286,7 +286,7 @@ impl CameraRelay {
     ) -> Result<Rc<Self>, pw::Error> {
         let input = StreamRc::new(
             core.clone(),
-            "video-menu-capture",
+            "video-effects-relay-capture",
             properties! {
                 *pw::keys::NODE_NAME => INPUT_NODE_NAME,
                 *pw::keys::MEDIA_TYPE => "Video",
@@ -297,7 +297,7 @@ impl CameraRelay {
 
         let output = StreamRc::new(
             core.clone(),
-            "video-menu-camera",
+            "video-effects-relay-camera",
             properties! {
                 *pw::keys::NODE_NAME => OUTPUT_NODE_NAME,
                 *pw::keys::NODE_DESCRIPTION => OUTPUT_DESCRIPTION,

@@ -1,4 +1,4 @@
-"""Summarise a GPU timeline recorded with VIDEO_MENU_GPU_PROFILE.
+"""Summarise a GPU timeline recorded with VIDEO_EFFECTS_RELAY_GPU_PROFILE.
 
 For each frame the daemon records CPU events (marks), the GPU's start and
 end time for every compute pass, and the GPU clock. This prints, as min /

@@ -129,7 +129,7 @@ pub struct GpuProcessor {
     /// Resolution of the matting model, which sizes `small` and `coef`.
     model_size: (usize, usize),
     adapter_name: String,
-    /// Records a timeline of each frame, if `VIDEO_MENU_GPU_PROFILE` is set.
+    /// Records a timeline of each frame, if `VIDEO_EFFECTS_RELAY_GPU_PROFILE` is set.
     profiler: Option<GpuProfiler>,
 }
 
@@ -149,12 +149,12 @@ impl GpuProcessor {
             return Err(format!("only a software GPU is available ({})", info.name).into());
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("video-menu"),
+            label: Some("video-effects-relay"),
             // Planar f32 frames are large (24 MB at 1080p); allow what the
             // hardware allows rather than wgpu's conservative defaults.
             required_limits: adapter.limits(),
             // Only for profiling, which needs timestamps.
-            required_features: if std::env::var_os("VIDEO_MENU_GPU_PROFILE").is_some() {
+            required_features: if std::env::var_os("VIDEO_EFFECTS_RELAY_GPU_PROFILE").is_some() {
                 adapter.features() & wgpu::Features::TIMESTAMP_QUERY
             } else {
                 wgpu::Features::empty()
