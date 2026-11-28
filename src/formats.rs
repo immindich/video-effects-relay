@@ -162,6 +162,50 @@ pub fn generic_output_formats() -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The virtual camera's only format while its format is fixed (by the
+/// v4l2loopback output): YUY2 at `width`x`height` and `rate`.
+pub fn fixed_output_formats(width: u32, height: u32, rate: (u32, u32)) -> Vec<Vec<u8>> {
+    vec![serialize(yuy2_format(width, height, Some(&[rate])))]
+}
+
+/// What to capture from a camera with `modes` to make `width`x`height`
+/// frames at `rate`: a size and rate it offers. The size is, in order of
+/// preference, exactly the one asked for; the smallest at least as large
+/// with the same aspect ratio; the smallest at least as large; or the
+/// largest. Anything but the exact size is scaled to fill the output. Modes
+/// that offer `rate` (or don't say) come first; if there are none, the size
+/// is chosen from all modes, at the highest rate offered there. `None` if
+/// the camera has no mode we can capture.
+pub fn capture_choice(modes: &[CameraMode], width: u32, height: u32, rate: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
+    // Frames are unpacked in pixel pairs.
+    let even: Vec<&CameraMode> = modes.iter().filter(|m| m.width % 2 == 0).collect();
+    let at_rate: Vec<&CameraMode> = even.iter().copied().filter(|m| m.rates.is_none() || m.offers(rate)).collect();
+    let keep_rate = !at_rate.is_empty();
+    let pool = if keep_rate { at_rate } else { even };
+    let mut sizes: Vec<(u32, u32)> = pool.iter().map(|m| (m.width, m.height)).collect();
+    let area = |&(w, h): &(u32, u32)| w as u64 * h as u64;
+    sizes.sort_by_key(|s| (area(s), *s));
+    sizes.dedup();
+    let covers = |&(w, h): &(u32, u32)| w >= width && h >= height;
+    let same_aspect = |&(w, h): &(u32, u32)| w as u64 * height as u64 == h as u64 * width as u64;
+    let size = sizes
+        .iter()
+        .find(|&&s| s == (width, height))
+        .or_else(|| sizes.iter().find(|s| covers(s) && same_aspect(s)))
+        .or_else(|| sizes.iter().find(|s| covers(s)))
+        .or_else(|| sizes.last())
+        .copied()?;
+    let rate = if keep_rate {
+        rate
+    } else {
+        pool.iter()
+            .filter(|m| (m.width, m.height) == size)
+            .flat_map(|m| m.rates.iter().flatten().copied())
+            .max_by(|&a, &b| rate_value(a).total_cmp(&rate_value(b)))?
+    };
+    Some((size, rate))
+}
+
 /// Formats to request from a camera with `modes` to produce `width`x`height`
 /// frames at `rate`, most preferred first: modes that list `rate` before
 /// those that don't say, raw formats (in [`InputFormat::SUPPORTED`] order)
@@ -459,6 +503,42 @@ mod tests {
                 mode(VideoFormat::RGBx, 640, 360, None),
             ]
         );
+    }
+
+    #[test]
+    fn capture_choice_prefers_the_exact_size_then_larger_same_aspect() {
+        let rgbx = VideoFormat::RGBx;
+        let any = [mode(rgbx, 640, 480, None), mode(rgbx, 1280, 720, None), mode(rgbx, 2560, 1440, None), mode(rgbx, 1920, 1440, None)];
+        let choose = |modes: &[CameraMode], w, h| capture_choice(modes, w, h, (30, 1)).map(|(size, _)| size);
+        assert_eq!(choose(&any, 1280, 720), Some((1280, 720)));
+        // Same aspect and big enough beats merely big enough.
+        assert_eq!(choose(&any, 1920, 1080), Some((2560, 1440)));
+        assert_eq!(choose(&any[..], 1600, 1200), Some((1920, 1440)));
+        // Nothing big enough: the largest.
+        assert_eq!(choose(&any, 3840, 2160), Some((2560, 1440)));
+        // Odd widths can't be unpacked.
+        assert_eq!(choose(&[mode(rgbx, 641, 480, None)], 640, 480), None);
+    }
+
+    #[test]
+    fn capture_choice_falls_back_to_offered_rates() {
+        let modes = [mjpg(1920, 1080, &[(25, 1), (15, 1)]), mjpg(1280, 720, &[(60, 1), (30, 1)])];
+        // 30 fps is offered at 720p, so that's chosen over the exact size.
+        assert_eq!(capture_choice(&modes, 1920, 1080, (30, 1)), Some(((1280, 720), (30, 1))));
+        // Nowhere offers 50: the exact size at its highest rate.
+        assert_eq!(capture_choice(&modes, 1920, 1080, (50, 1)), Some(((1920, 1080), (25, 1))));
+    }
+
+    #[test]
+    fn fixed_output_format_is_one_format() {
+        let pods = fixed_output_formats(1920, 1080, (30, 1));
+        assert_eq!(pods.len(), 1);
+        let pod = Pod::from_bytes(&pods[0]).unwrap();
+        let mut info = spa::param::video::VideoInfoRaw::new();
+        info.parse(pod).unwrap();
+        assert_eq!((info.size().width, info.size().height), (1920, 1080));
+        assert_eq!((info.framerate().num, info.framerate().denom), (30, 1));
+        assert_eq!(info.format(), VideoFormat::YUY2);
     }
 
     #[test]

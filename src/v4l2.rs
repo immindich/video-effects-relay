@@ -20,7 +20,7 @@ use std::{
     fs::{File, OpenOptions},
     io,
     os::{
-        fd::{AsRawFd, RawFd},
+        fd::{AsRawFd, OwnedFd, RawFd},
         unix::fs::OpenOptionsExt,
     },
     path::{Path, PathBuf},
@@ -203,7 +203,6 @@ impl LoopbackFormat {
 /// A v4l2loopback device opened as its writer.
 pub struct Loopback {
     file: File,
-    path: PathBuf,
     format: LoopbackFormat,
 }
 
@@ -288,13 +287,16 @@ impl Loopback {
         let mut sub = EventSubscription { type_: EVENT_CLIENT_USAGE, flags: EVENT_SUB_FL_SEND_INITIAL, ..Default::default() };
         ioctl(&file, VIDIOC_SUBSCRIBE_EVENT, &mut sub, "subscribing to reader events")?;
 
-        let loopback = Self { file, path: path.to_owned(), format };
+        let loopback = Self { file, format };
         loopback.write_frame(first)?;
         Ok(loopback)
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// A duplicate of the device's fd, to poll for reader events
+    /// (`POLLPRI`) on a loop that wants to own what it watches. It shares
+    /// the open file, so it gets the same events.
+    pub fn event_fd(&self) -> io::Result<OwnedFd> {
+        Ok(self.file.try_clone()?.into())
     }
 
     pub fn format(&self) -> LoopbackFormat {

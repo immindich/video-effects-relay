@@ -1,4 +1,5 @@
-//! Relay that mirrors a real camera onto a virtual PipeWire camera node.
+//! Relay that mirrors a real camera onto a virtual PipeWire camera node,
+//! and optionally onto a v4l2loopback device (see [`crate::v4l2`]).
 //!
 //! Capture and output negotiate formats independently: the camera delivers
 //! whatever supported format it prefers (decoding MJPG if it must), each
@@ -47,12 +48,15 @@ use crate::{
     pipeline::InputFormat,
     pipeline::Background,
     processor::{Effects, FrameFormat, STAGES},
+    v4l2::{Loopback, black_frame},
     worker::{Job, Output, Worker},
 };
 
 pub const OUTPUT_NODE_NAME: &str = "video-effects-relay.camera";
 const OUTPUT_DESCRIPTION: &str = "Video Effects Camera";
 const INPUT_NODE_NAME: &str = "video-effects-relay.capture";
+/// The V4L2 driver name of v4l2loopback devices.
+const LOOPBACK_DRIVER: &str = "v4l2 loopback";
 
 /// How often statistics for clients are updated.
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
@@ -60,15 +64,26 @@ const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// How often per-stage frame timings are logged.
 const TIMING_INTERVAL: Duration = Duration::from_secs(5);
 
+/// The format of the frames the relay produces: YUY2 at this size and rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputFormat {
+    pub width: u32,
+    pub height: u32,
+    pub rate: (u32, u32),
+}
+
 /// Mutable state of a [`CameraRelay`], shared by its stream callbacks.
 #[derive(Default)]
 struct State {
-    /// Format negotiated with the consumer of the virtual camera (YUY2).
-    format: Option<VideoInfoRaw>,
+    /// Format of the frames we produce: the loopback's, if there is one,
+    /// otherwise the one negotiated with the virtual camera's consumer.
+    format: Option<OutputFormat>,
     /// Row stride of frames we produce.
     stride: usize,
-    /// Format the camera is delivering, once capture has negotiated.
-    input: Option<FrameFormat>,
+    /// Format and size the camera is delivering, once capture has
+    /// negotiated. Frames of another size than `format` are scaled to fill
+    /// it.
+    input: Option<(FrameFormat, usize, usize)>,
     /// Most recent processed frame as YUY2, ready to hand to the consumer.
     frame: Vec<u8>,
     /// Presentation timestamp (ns, CLOCK_MONOTONIC) of `frame`.
@@ -247,10 +262,11 @@ fn parse_color(s: &str) -> Option<[u8; 3]> {
 /// Moves frames from a real camera to a virtual one, applying the effects on the way.
 ///
 /// `input` captures from the real camera; `output` is the virtual camera node
-/// that applications read from. The camera is only captured from while an
-/// application is streaming from `output`. The relay may have no camera
-/// selected, in which case `output` advertises generic formats and produces
-/// no frames; see [`set_camera`](Self::set_camera).
+/// that applications read from, and `loopback` (if any) a v4l2loopback
+/// device they can read from too. The camera is only captured from while an
+/// application is streaming from one of them. The relay may have no camera
+/// selected, in which case `output` advertises generic formats (or the
+/// loopback's) and produces no frames; see [`set_camera`](Self::set_camera).
 pub struct CameraRelay {
     input: StreamRc,
     output: StreamRc,
@@ -266,6 +282,21 @@ pub struct CameraRelay {
     sources: VideoSources,
     /// Origin for fallback timestamps when the camera provides none.
     start: Instant,
+    loopback: Option<LoopbackOutput>,
+}
+
+/// The v4l2loopback device frames are written to, as well as `output`.
+/// While it's there, its format is the only one the relay produces.
+struct LoopbackOutput {
+    device: Loopback,
+    format: OutputFormat,
+    /// Whether an application is streaming from the device.
+    reading: Cell<bool>,
+    /// What readers see when there's no camera image: at startup, and when
+    /// capture stops, so the next reader never gets a stale frame.
+    black: Vec<u8>,
+    /// When a failed write was last logged, to log at most once a second.
+    last_error: Cell<Option<Instant>>,
 }
 
 /// Keeps a relay's stream callbacks registered; they are removed when dropped.
@@ -283,6 +314,7 @@ impl CameraRelay {
         sources: VideoSources,
         worker: Worker,
         settings: Settings,
+        loopback: Option<Loopback>,
     ) -> Result<Rc<Self>, pw::Error> {
         let input = StreamRc::new(
             core.clone(),
@@ -307,16 +339,92 @@ impl CameraRelay {
             },
         )?;
 
+        let loopback = loopback.map(|device| {
+            let f = device.format();
+            let format = OutputFormat { width: f.width, height: f.height, rate: (f.framerate, 1) };
+            LoopbackOutput {
+                black: black_frame(f),
+                device,
+                format,
+                reading: Cell::new(false),
+                last_error: Cell::new(None),
+            }
+        });
+        let mut state = State::default();
+        if let Some(lb) = &loopback {
+            state.format = Some(lb.format);
+            state.stride = lb.format.width as usize * 2;
+        }
         Ok(Rc::new(Self {
             input,
             output,
-            state: RefCell::default(),
+            state: RefCell::new(state),
             worker,
             camera: RefCell::default(),
             settings: RefCell::new(settings),
             sources,
             start: Instant::now(),
+            loopback,
         }))
+    }
+
+    /// The format the relay produces whatever the consumers ask for: the
+    /// loopback's, if there is one.
+    fn fixed_format(&self) -> Option<OutputFormat> {
+        self.loopback.as_ref().map(|lb| lb.format)
+    }
+
+    /// What the virtual camera offers: the fixed format, or YUY2 at the
+    /// sizes the camera with `modes` supports (generic ones if none).
+    fn offered_formats(&self, modes: &[CameraMode]) -> Vec<Vec<u8>> {
+        match self.fixed_format() {
+            Some(f) => formats::fixed_output_formats(f.width, f.height, f.rate),
+            None if modes.is_empty() => formats::generic_output_formats(),
+            None => formats::output_formats(modes),
+        }
+    }
+
+    /// A duplicate of the loopback device's fd, to watch for reader events
+    /// with `POLLPRI`; see [`on_loopback_event`](Self::on_loopback_event).
+    pub fn loopback_fd(&self) -> Option<std::os::fd::OwnedFd> {
+        let lb = self.loopback.as_ref()?;
+        match lb.device.event_fd() {
+            Ok(fd) => Some(fd),
+            Err(e) => {
+                eprintln!("loopback: cannot watch for readers: {e}");
+                None
+            }
+        }
+    }
+
+    /// The loopback device has events: a reader started or stopped streaming.
+    pub fn on_loopback_event(&self) {
+        let Some(lb) = &self.loopback else { return };
+        match lb.device.reader_streaming() {
+            Ok(Some(reading)) if reading != lb.reading.get() => {
+                eprintln!("loopback: {}", if reading { "reader streaming" } else { "no readers" });
+                lb.reading.set(reading);
+                self.update_capture();
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("loopback: reading events failed: {e}"),
+        }
+    }
+
+    /// Show the loopback's readers black, until there are frames again.
+    fn blank_loopback(&self) {
+        if let Some(lb) = &self.loopback {
+            self.write_loopback(lb, &lb.black);
+        }
+    }
+
+    fn write_loopback(&self, lb: &LoopbackOutput, frame: &[u8]) {
+        if let Err(e) = lb.device.write_frame(frame)
+            && lb.last_error.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            eprintln!("loopback: dropping a frame: {e}");
+            lb.last_error.set(Some(Instant::now()));
+        }
     }
 
     /// The video sources currently in the graph.
@@ -337,7 +445,7 @@ impl CameraRelay {
     /// leaving the current selection alone, if `name` is unknown or offers no
     /// format we can capture (including when its formats haven't arrived yet).
     pub fn set_camera(&self, name: Option<&str>) -> Result<(), Box<dyn Error>> {
-        let formats = match name {
+        let modes = match name {
             Some(name) => {
                 let pods = self
                     .sources
@@ -349,10 +457,11 @@ impl CameraRelay {
                         format!("video source {name} offers no format we can capture").into(),
                     );
                 }
-                formats::output_formats(&modes)
+                modes
             }
-            None => formats::generic_output_formats(),
+            None => Vec::new(),
         };
+        let formats = self.offered_formats(&modes);
 
         self.stop_capture();
         // The model's temporal state describes the old camera's scene.
@@ -370,7 +479,7 @@ impl CameraRelay {
             .collect();
         self.output.update_params(&mut params)?;
 
-        self.resume_capture();
+        self.update_capture();
         Ok(())
     }
 
@@ -511,12 +620,7 @@ impl CameraRelay {
     /// Add the virtual camera to the graph, offering YUY2 at the sizes the
     /// selected camera supports, or generic sizes if no camera is selected.
     pub fn publish(&self) -> Result<(), pw::Error> {
-        let modes = self.camera_modes();
-        let formats = if modes.is_empty() {
-            formats::generic_output_formats()
-        } else {
-            formats::output_formats(&modes)
-        };
+        let formats = self.offered_formats(&self.camera_modes());
         let mut params: Vec<&Pod> = formats
             .iter()
             .filter_map(|bytes| Pod::from_bytes(bytes))
@@ -562,16 +666,11 @@ impl CameraRelay {
             }
         };
         if let Some(out) = st.format
-            && (out.size().width, out.size().height) != (width, height)
+            && (out.width, out.height) != (width, height)
         {
-            eprintln!(
-                "capture: camera size does not match consumer's {}x{}",
-                out.size().width,
-                out.size().height
-            );
-            return;
+            eprintln!("capture: scaling {width}x{height} to fill {}x{}", out.width, out.height);
         }
-        st.input = Some(input);
+        st.input = Some((input, width as usize, height as usize));
     }
 
     /// A camera frame arrived: decode or unpack it to planar RGB, apply the effects,
@@ -613,10 +712,9 @@ impl CameraRelay {
         let job = {
             let st = &mut *self.state.borrow_mut();
             st.timing.skipped += skipped;
-            let (Some(format), Some(input)) = (st.format, st.input) else {
+            let (Some(format), Some((input, width, height))) = (st.format, st.input) else {
                 return;
             };
-            let (width, height) = (format.size().width as usize, format.size().height as usize);
             let mut copy = self.worker.buffer();
             let stride = match input {
                 FrameFormat::Raw(raw) => {
@@ -651,8 +749,8 @@ impl CameraRelay {
                 stride,
                 width,
                 height,
-                out_width: width,
-                out_height: height,
+                out_width: format.width as usize,
+                out_height: format.height as usize,
                 out_stride: st.stride,
                 pts,
                 seq,
@@ -667,7 +765,7 @@ impl CameraRelay {
     /// out, unless it's from before a change that made it stale.
     pub fn on_processed(&self, out: Output) {
         let mut st = self.state.borrow_mut();
-        let height = st.format.map_or(0, |f| f.size().height as usize);
+        let height = st.format.map_or(0, |f| f.height as usize);
         if out.generation != st.generation || !st.capturing || out.frame.len() != st.stride * height {
             drop(st);
             self.worker.recycle(out.frame);
@@ -679,13 +777,22 @@ impl CameraRelay {
         (st.pts, st.seq) = (out.pts, out.seq);
         drop(st);
         self.worker.recycle(old);
-        if let Err(e) = self.output.trigger_process() {
+        // The loopback's rows have no padding, as its even width needs none.
+        if let Some(lb) = self.loopback.as_ref().filter(|lb| lb.reading.get()) {
+            self.write_loopback(lb, &self.state.borrow().frame);
+        }
+        // Only a streaming output has a graph to drive; the frame may be for
+        // the loopback alone.
+        if self.output.state() == StreamState::Streaming
+            && let Err(e) = self.output.trigger_process()
+        {
             eprintln!("camera: trigger_process failed: {e}");
         }
     }
 
     /// Connect the capture stream to the camera, asking for a format we can
-    /// unpack at the consumer's size and frame rate.
+    /// unpack at the consumer's size and frame rate (or one it can scale
+    /// from; see [`formats::capture_choice`]).
     fn start_capture(&self) {
         let format = {
             let st = self.state.borrow();
@@ -701,13 +808,20 @@ impl CameraRelay {
         if modes.is_empty() {
             return;
         }
-        let (size, rate) = (format.size(), format.framerate());
-        let pods = formats::capture_formats(&modes, size.width, size.height, (rate.num, rate.denom));
-        if pods.is_empty() {
+        let (width, height, rate) = (format.width, format.height, format.rate);
+        let Some(((cw, ch), camera_rate)) = formats::capture_choice(&modes, width, height, rate) else {
+            eprintln!("capture: the camera offers no mode we can capture");
+            return;
+        };
+        if (cw, ch, camera_rate) != (width, height, rate) {
             eprintln!(
-                "capture: camera offers nothing at {}x{} {}/{} fps",
-                size.width, size.height, rate.num, rate.denom
+                "capture: for {width}x{height} at {}/{} fps, capturing {cw}x{ch} at {}/{} fps",
+                rate.0, rate.1, camera_rate.0, camera_rate.1
             );
+        }
+        let pods = formats::capture_formats(&modes, cw, ch, camera_rate);
+        if pods.is_empty() {
+            eprintln!("capture: camera offers nothing at {cw}x{ch} {}/{} fps", camera_rate.0, camera_rate.1);
             return;
         }
         let buffers = serialize(input_buffers_param());
@@ -727,12 +841,16 @@ impl CameraRelay {
         }
     }
 
-    /// Start capturing if a consumer is streaming from us. Covers cases where
-    /// no `Streaming` state transition follows, such as a camera switch or a
+    /// Capture while an application is streaming from the virtual camera or
+    /// the loopback, and not otherwise. Also covers cases where no
+    /// `Streaming` state transition follows, such as a camera switch or a
     /// renegotiation while already streaming.
-    fn resume_capture(&self) {
-        if self.output.state() == StreamState::Streaming {
+    fn update_capture(&self) {
+        let reading = self.loopback.as_ref().is_some_and(|lb| lb.reading.get());
+        if reading || self.output.state() == StreamState::Streaming {
             self.start_capture();
+        } else {
+            self.stop_capture();
         }
     }
 
@@ -753,6 +871,7 @@ impl CameraRelay {
             eprintln!("capture: disconnect failed: {e}");
         }
         eprintln!("capture: stopped");
+        self.blank_loopback();
     }
 
     // ---- output (virtual camera) side ----
@@ -760,20 +879,20 @@ impl CameraRelay {
     /// Capture only while an application is actually streaming from us.
     fn on_output_state(&self, old: StreamState, new: StreamState) {
         eprintln!("camera: {old:?} -> {new:?}");
-        match new {
-            StreamState::Streaming => self.start_capture(),
-            _ => self.stop_capture(),
-        }
+        self.update_capture();
     }
 
     /// The consumer settled on a format (or unlinked, if `param` is `None`).
     fn on_output_format(&self, param: Option<&Pod>) {
-        // Any format change invalidates the running capture.
-        self.stop_capture();
-
-        let mut st = self.state.borrow_mut();
-        st.format = None;
+        let fixed = self.fixed_format();
+        // Without a fixed format, any format change invalidates the running
+        // capture; with one, the consumer can only have taken that.
+        if fixed.is_none() {
+            self.stop_capture();
+            self.state.borrow_mut().format = None;
+        }
         let Some(param) = param else { return };
+        let mut st = self.state.borrow_mut();
 
         let mut info = VideoInfoRaw::new();
         if info.parse(param).is_err() {
@@ -793,9 +912,18 @@ impl CameraRelay {
             eprintln!("camera: unexpected consumer format, not producing frames");
             return;
         }
-
-        st.stride = (size.width as usize * 2 + 3) & !3;
-        st.format = Some(info);
+        let format = OutputFormat { width: size.width, height: size.height, rate: (rate.num, rate.denom) };
+        match fixed {
+            Some(fixed) if (fixed.width, fixed.height) != (format.width, format.height) => {
+                eprintln!("camera: consumer took a format we don't offer, not producing frames for it");
+                return;
+            }
+            Some(_) => {}
+            None => {
+                st.stride = (size.width as usize * 2 + 3) & !3;
+                st.format = Some(format);
+            }
+        }
 
         let buffers = serialize(buffers_param(
             st.stride as i32,
@@ -810,7 +938,7 @@ impl CameraRelay {
         if let Err(e) = self.output.update_params(&mut params) {
             eprintln!("camera: update_params failed: {e}");
         }
-        self.resume_capture();
+        self.update_capture();
     }
 
     /// The virtual camera's graph is running a cycle: hand out the latest frame.
@@ -1009,6 +1137,12 @@ impl VideoSources {
                         return;
                     };
                     if name == OUTPUT_NODE_NAME {
+                        return;
+                    }
+                    // Our own v4l2loopback output, which WirePlumber may
+                    // publish as a camera: relaying it would feed back.
+                    if props.get("api.v4l2.cap.driver") == Some(LOOPBACK_DRIVER) {
+                        eprintln!("sources: skipping {name}, a v4l2loopback device");
                         return;
                     }
                     let Some(registry) = registry.upgrade() else {

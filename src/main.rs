@@ -58,7 +58,6 @@ mod processor;
 mod profile;
 mod relay;
 mod scheduler;
-#[allow(dead_code)] // used by the relay from the next commit
 mod v4l2;
 mod worker;
 
@@ -74,13 +73,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     pw::init();
 
     let config = config::Config::load()?;
-    let loopback = config.loopback;
-    if loopback.enabled {
-        eprintln!(
-            "config: v4l2 loopback {}x{} at {} fps (not written yet)",
-            loopback.width, loopback.height, loopback.framerate
-        );
-    }
 
     // Claim the bus name first, so a second daemon stops before it loads a
     // model or opens a camera. Requests wait in the channel until the relay
@@ -124,12 +116,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         let _ = processed.send(out);
     });
     eprintln!("processing frames on the {}", worker.describe());
-    let relay = CameraRelay::new(&core, sources, worker, settings)?;
+    let loopback = config.loopback.enabled.then(|| open_loopback(config.loopback)).flatten();
+    let relay = CameraRelay::new(&core, sources, worker, settings, loopback)?;
     let _processed = processed_rx.attach(mainloop.loop_(), {
         let relay = relay.clone();
         move |out| relay.on_processed(out)
     });
     let _listeners = relay.listen()?;
+    // V4L2 signals events with POLLPRI, which SPA passes on to epoll as
+    // is; its flags are epoll's (SPA_IO_IN is EPOLLIN, and so on).
+    let _loopback_events = relay.loopback_fd().map(|fd| {
+        let relay = relay.clone();
+        let pri = pw::spa::support::system::IoFlags::from_bits_retain(libc::EPOLLPRI as u32);
+        mainloop.loop_().add_io(fd, pri, move |_| relay.on_loopback_event())
+    });
     match &initial {
         Some(camera) => relay.set_camera(Some(camera))?,
         None => eprintln!("no camera found; starting unconnected"),
@@ -160,6 +160,32 @@ fn main() -> Result<(), Box<dyn Error>> {
     eprintln!("virtual camera {OUTPUT_NODE_NAME} ready");
     mainloop.run();
     Ok(())
+}
+
+/// Open the v4l2loopback device to write frames to, or log why not and go
+/// on without it.
+fn open_loopback(config: config::LoopbackConfig) -> Option<v4l2::Loopback> {
+    let format = v4l2::LoopbackFormat { width: config.width, height: config.height, framerate: config.framerate };
+    let Some(path) = v4l2::Loopback::find() else {
+        eprintln!("loopback: no v4l2loopback device; is the v4l2loopback module loaded?");
+        return None;
+    };
+    match v4l2::Loopback::open(&path, format, &v4l2::black_frame(format)) {
+        Ok(loopback) => {
+            eprintln!(
+                "loopback: writing {}x{} at {} fps to {}",
+                format.width,
+                format.height,
+                format.framerate,
+                path.display()
+            );
+            Some(loopback)
+        }
+        Err(e) => {
+            eprintln!("loopback: cannot use {}: {e}", path.display());
+            None
+        }
+    }
 }
 
 /// What D-Bus clients should see of the relay right now.
