@@ -44,11 +44,23 @@ package, two binaries, Linux only.
 adding, removing or updating a dependency, and renaming the package or
 changing its version. Source-only changes don't.
 
+To check whether it is out of date, compare the lock files:
+
+```sh
+diff -q Cargo.lock "$(nix build --no-link --print-out-paths .#default.cargoDeps)/Cargo.lock"
+```
+
+`nix build .#default.cargoDeps` succeeding proves nothing on its own: the
+vendored dependencies are a fixed-output derivation, so Nix reuses any
+existing output with the stated hash, old `Cargo.lock` and all, and the full
+build later fails comparing it with the source's.
+
 To update it:
 1. Set `cargoHash = "";` in `flake.nix`.
 2. Run `nix build --no-link .#default.cargoDeps`. It fails and prints
    `got: sha256-...`.
-3. Put that value in `cargoHash`, and rerun step 2 to confirm it succeeds.
+3. Put that value in `cargoHash`, and run the `diff` above to confirm the
+   lock files now match.
 
 The flake builds from the git tree, so new files must be `git add`ed before
 Nix can see them.
@@ -56,5 +68,5 @@ Nix can see them.
 Only run the full `nix build .#default` if you have a specific reason to
 think a change breaks the Nix build, such as new native dependencies, build
 scripts, or changes to `flake.nix` itself. It rebuilds every dependency from
-scratch and takes a long time. The `cargoDeps` check above is enough for
+scratch and takes a long time. The lock-file check above is enough for
 dependency changes.
