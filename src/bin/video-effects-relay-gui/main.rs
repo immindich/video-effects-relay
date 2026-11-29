@@ -18,9 +18,9 @@ use std::{
 };
 
 use gpui::{
-    App, Context, ElementId, IntoElement, LinuxWindowBackground, ObjectFit, QuitMode, Render, RenderImage,
-    SharedString, StyledImage, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations,
-    WindowOptions, div, img, prelude::*, px, rgb, size,
+    App, Context, ElementId, IntoElement, KeyBinding, LinuxWindowBackground, ObjectFit, QuitMode,
+    Render, RenderImage, SharedString, StyledImage, Task, TitlebarOptions, Window, WindowBounds,
+    WindowDecorations, WindowOptions, actions, div, img, prelude::*, px, rgb, size,
 };
 use video_effects_relay::{BLUR_RADIUS_RANGE, EffectChoice, ModelChoice};
 
@@ -28,8 +28,14 @@ use preview::Preview;
 use relay::{Command, RelayClient, RelayState};
 use widgets::{OnSlide, control_row, heading, info_row, note, segmented, slider, switch};
 
+actions!(video_effects_relay, [Quit]);
+
 fn main() {
     gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
+        // There is only one window, so closing it is quitting.
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None), KeyBinding::new("ctrl-w", Quit, None)]);
+
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(380.), px(780.)), cx)),
             titlebar: Some(TitlebarOptions { title: Some("Video Effects Relay".into()), ..Default::default() }),
