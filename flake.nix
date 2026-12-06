@@ -56,6 +56,7 @@
           nativeBuildInputs = with pkgs; [
             pkg-config
             rustPlatform.bindgenHook
+            makeWrapper
           ];
 
           buildInputs = with pkgs; [
@@ -77,6 +78,18 @@
           src = ./.;
           cargoHash = "sha256-RRgkrWZlGEXKt877wfNFUJi73JyvQ07RVPErtbMFSUc=";
           cargoDepsName = finalAttrs.pname;
+
+          # wgpu dlopens Vulkan, and the GUI (gpui) Wayland, so the linker
+          # doesn't put them in the runpath. Added in postFixup, after the
+          # runpath shrinking that would drop them again. The daemon also gets
+          # the models, through variables that still override them.
+          postFixup = ''
+            patchelf --add-rpath ${pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.wayland ]} \
+              $out/bin/video-effects-relay $out/bin/video-effects-relay-gui
+            wrapProgram $out/bin/video-effects-relay \
+              --set-default VIDEO_EFFECTS_RELAY_MODEL ${rvm-model}/rvm_mobilenetv3_fp16_core.onnx \
+              --set-default VIDEO_EFFECTS_RELAY_SELFIE_MODEL ${selfie-model}/selfie_segmenter_landscape.xml
+          '';
         });
     in {
       packages.x86_64-linux.rvm-model = rvm-model;
