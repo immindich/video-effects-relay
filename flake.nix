@@ -1,30 +1,19 @@
 {
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   outputs = { nixpkgs, ... }:
     let
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
 
-      # nixpkgs' intel-npu-driver ships only the Level Zero driver; it dlopens
-      # libnpu_driver_compiler.so, which is a prebuilt blob from Intel's release.
-      # Version must match the system NPU driver (hardware.cpu.intel.npu).
-      npu-driver-compiler = pkgs.stdenv.mkDerivation rec {
-        pname = "intel-npu-driver-compiler";
-        version = "1.28.0";
-        src = pkgs.fetchurl {
-          url = "https://github.com/intel/linux-npu-driver/releases/download/v${version}/linux-npu-driver-v${version}.20251218-20347000698-ubuntu2404.tar.gz";
-          hash = "sha256-CcyiJ9fxh5wKN4XWOSP2xjj+ogaTPWMfvnJiN8CNA8I=";
-        };
-        sourceRoot = ".";
-        nativeBuildInputs = with pkgs; [ dpkg autoPatchelfHook ];
-        buildInputs = with pkgs; [ tbb zlib zstd stdenv.cc.cc.lib ];
-        unpackPhase = ''
-          tar xzf $src --wildcards './intel-driver-compiler-npu_*.deb'
-          dpkg-deb -x intel-driver-compiler-npu_*.deb .
-        '';
-        installPhase = ''
-          install -Dm755 usr/lib/x86_64-linux-gnu/libnpu_driver_compiler.so -t $out/lib
-        '';
+      # openvino-sys links libopenvino_c.so at build time, found through
+      # OPENVINO_INSTALL_DIR/runtime/lib/intel64 (the layout of Intel's
+      # archives); nixpkgs' openvino keeps its libraries in its lib output.
+      # The linker wrapper puts this directory in the binary's runpath.
+      # openvino-sys doesn't rerun when it changes: run
+      # `cargo clean -p openvino-sys` after updating openvino.
+      openvino-install = pkgs.linkFarm "openvino-install" {
+        "runtime/lib/intel64" = "${pkgs.openvino.lib}/lib";
       };
+
       # RVM's ONNX export, and the split model the daemon runs: the network
       # without its full-resolution refiner step (see tools/split_refiner.py).
       rvm-onnx = pkgs.fetchurl {
@@ -73,7 +62,6 @@
             pipewire
             openvino
             vulkan-loader
-            level-zero
             libjpeg_turbo
             # The GUI (gpui)
             fontconfig
@@ -84,7 +72,7 @@
             libxcb
           ];
 
-          OPENVINO_INSTALL_DIR = "${pkgs.openvino}";
+          OPENVINO_INSTALL_DIR = openvino-install;
 
           src = ./.;
           cargoHash = "sha256-RRgkrWZlGEXKt877wfNFUJi73JyvQ07RVPErtbMFSUc=";
@@ -111,12 +99,18 @@
         inputsFrom = [ video-effects-relay ];
 
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
-        OPENVINO_INSTALL_DIR = "${pkgs.openvino}";
+        OPENVINO_INSTALL_DIR = openvino-install;
         VIDEO_EFFECTS_RELAY_MODEL = "${rvm-model}/rvm_mobilenetv3_fp16_core.onnx";
         VIDEO_EFFECTS_RELAY_SELFIE_MODEL = "${selfie-model}/selfie_segmenter_landscape.xml";
         # The GUI (gpui) loads the Wayland and xkbcommon libraries at runtime,
-        # like wgpu does Vulkan.
-        LD_LIBRARY_PATH = "/run/opengl-driver/lib:${pkgs.wayland}/lib:${pkgs.libxkbcommon}/lib:${pkgs.vulkan-loader}/lib:${pkgs.openvino}/runtime/lib/intel64:${pkgs.level-zero}/lib:${npu-driver-compiler}/lib";
+        # like wgpu does Vulkan. OpenVINO finds Level Zero through its own
+        # runpath, and the system NPU driver (hardware.cpu.intel.npu) finds its
+        # compiler by store path.
+        LD_LIBRARY_PATH = "/run/opengl-driver/lib:" + pkgs.lib.makeLibraryPath (with pkgs; [
+          wayland
+          libxkbcommon
+          vulkan-loader
+        ]);
         # prevents rebuilds from happening every single time I update the flake
         NIX_OUTPATH_USED_AS_RANDOM_SEED = "video-effects-relay";
       };
