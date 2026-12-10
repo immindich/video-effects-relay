@@ -15,16 +15,20 @@
       };
 
       # RVM's ONNX export, and the split model the daemon runs: the network
-      # without its full-resolution refiner step (see tools/split_refiner.py).
+      # without its full-resolution refiner step (see tools/split_refiner.py),
+      # as OpenVINO IR. tools/convert_rvm.py puts back the AvgPool-1 layers
+      # older OpenVINO made from it: the NPU runs the AvgPool-16 that newer
+      # OpenVINO makes ~4x slower.
       rvm-onnx = pkgs.fetchurl {
         url = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp16.onnx";
         hash = "sha256-ag1c5swXcCYTvlSFWYebRSHtQkz+FN3EjRrKpE1hb2Q=";
       };
       rvm-model = pkgs.runCommand "rvm-mobilenetv3-fp16-core" {
-        nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.onnx ])) ];
+        nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.onnx ps.openvino ps.numpy ])) ];
       } ''
         mkdir -p $out
-        python ${./tools/split_refiner.py} ${rvm-onnx} $out/rvm_mobilenetv3_fp16_core.onnx
+        python ${./tools/split_refiner.py} ${rvm-onnx} core.onnx
+        python ${./tools/convert_rvm.py} core.onnx $out/rvm_mobilenetv3_fp16_core.xml
       '';
 
       # MediaPipe's selfie segmenter (landscape, Apache-2.0), converted to
@@ -87,7 +91,7 @@
             patchelf --add-rpath ${pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader pkgs.wayland ]} \
               $out/bin/video-effects-relay $out/bin/video-effects-relay-gui
             wrapProgram $out/bin/video-effects-relay \
-              --set-default VIDEO_EFFECTS_RELAY_MODEL ${rvm-model}/rvm_mobilenetv3_fp16_core.onnx \
+              --set-default VIDEO_EFFECTS_RELAY_MODEL ${rvm-model}/rvm_mobilenetv3_fp16_core.xml \
               --set-default VIDEO_EFFECTS_RELAY_SELFIE_MODEL ${selfie-model}/selfie_segmenter_landscape.xml
           '';
         });
@@ -113,7 +117,7 @@
 
         RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         OPENVINO_INSTALL_DIR = openvino-install;
-        VIDEO_EFFECTS_RELAY_MODEL = "${rvm-model}/rvm_mobilenetv3_fp16_core.onnx";
+        VIDEO_EFFECTS_RELAY_MODEL = "${rvm-model}/rvm_mobilenetv3_fp16_core.xml";
         VIDEO_EFFECTS_RELAY_SELFIE_MODEL = "${selfie-model}/selfie_segmenter_landscape.xml";
         # The GUI (gpui) loads the Wayland and xkbcommon libraries at runtime,
         # like wgpu does Vulkan. OpenVINO finds Level Zero through its own

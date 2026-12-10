@@ -33,7 +33,7 @@
 //!   selfie model's mask is smoothed over time where the image is still; 0
 //!   disables it.
 //! - `VIDEO_EFFECTS_RELAY_MODEL` / `VIDEO_EFFECTS_RELAY_SELFIE_MODEL` are the model files; if
-//!   unset or missing, `rvm_mobilenetv3_fp16_core.onnx` /
+//!   unset or missing, `rvm_mobilenetv3_fp16_core.xml` /
 //!   `selfie_segmenter_landscape.xml` in the current directory are used.
 //! - `VIDEO_EFFECTS_RELAY_MODEL_DEVICE` is the device the model runs on (default NPU).
 //! - `VIDEO_EFFECTS_RELAY_NPU_TURBO=1` trades CPU time for slightly lower model

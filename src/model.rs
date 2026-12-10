@@ -42,7 +42,7 @@ pub const SELFIE_SIZE: (usize, usize) = (256, 144);
 
 /// File names looked for in the current directory when the model's path
 /// variable is unset or wrong.
-const RVM_FILE: &str = "rvm_mobilenetv3_fp16_core.onnx";
+const RVM_FILE: &str = "rvm_mobilenetv3_fp16_core.xml";
 const SELFIE_FILE: &str = "selfie_segmenter_landscape.xml";
 
 /// Guided filter applied to alpha-only models' masks: window radius (at
